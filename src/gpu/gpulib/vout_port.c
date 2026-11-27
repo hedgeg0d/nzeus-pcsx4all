@@ -504,7 +504,13 @@ void vout_update(void)
 
 	// PS1 fb read wraps around (fixes black screen in 'Tobal no. 1')
 	unsigned int src16_offs_msk = 1024*512-1;
+#ifdef HW_SCALE
+	// NZEUS: rows are NZ_VRAM_STRIDE pixels apart; a row past the last wraps to the first
+#define NZ_OFFS(x, y) ((((unsigned)(y) & 511) * NZ_VRAM_STRIDE + ((unsigned)(x) & 1023)))
+	unsigned int src16_offs = NZ_OFFS(x0, y0);
+#else
 	unsigned int src16_offs = (x0 + y0*1024u) & src16_offs_msk;
+#endif
 
 #ifndef HW_SCALE
 	//  Height centering
@@ -586,33 +592,34 @@ void vout_update(void)
 			return;
 		}
 	}
+	unsigned int sx = x0 & ~1u, sy = y0;	// the source pixel, rows apart by NZ_VRAM_STRIDE
 	if (h1 > h0) {
-		src16_offs = (src16_offs + (((h1-h0) >> 1) * 1024)) & src16_offs_msk;
+		sy += (h1-h0) >> 1;
 		h1 = h0;
 	} else if (h1 < h0) {
 		dst16 += ((h0-h1) >> 1) * SCREEN_WIDTH;
 	}
 
-	src16_offs &= ~1u;
+	src16_offs = NZ_OFFS(sx, sy);
 #ifdef USE_BGR15
 	if (isRGB24) {
 		for (int y1 = y0+h1; y0<y1; y0++) {
 			GPU_BlitCopy(src16+src16_offs, dst16, isRGB24);
 			dst16 += SCREEN_WIDTH;
-			src16_offs = (src16_offs+1024) & src16_offs_msk;
+			src16_offs = NZ_OFFS(sx, ++sy);
 		}
 	} else {
 		for (int y1 = y0+h1; y0<y1; y0++) {
 			memcpy(dst16, src16+src16_offs, 2 * SCREEN_WIDTH);
 			dst16 += SCREEN_WIDTH;
-			src16_offs = (src16_offs+1024) & src16_offs_msk;
+			src16_offs = NZ_OFFS(sx, ++sy);
 		}
 	}
 #else
 	for (int y1 = y0+h1; y0<y1; y0++) {
 		GPU_BlitCopy(src16+src16_offs, dst16, isRGB24);
 		dst16 += SCREEN_WIDTH;
-		src16_offs = (src16_offs+1024) & src16_offs_msk;
+		src16_offs = NZ_OFFS(sx, ++sy);
 	}
 #endif
 #endif

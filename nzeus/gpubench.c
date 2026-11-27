@@ -6,12 +6,19 @@
  * Every round starts from the recorded state and plays all of it. It prints
  * the time per round and per frame (the best round, and the average), and a
  * hash of the video memory at the end: a change to the renderer that should
- * not change the picture must leave the hash as it was. */
+ * not change the picture must leave the hash as it was.
+ *
+ * NZ_PERF=1: also the processor's own counters over all rounds (cycles,
+ * instructions, L1 data cache reads and misses). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <linux/perf_event.h>
 
 #include "psxcommon.h"
 #include "plugins.h"
@@ -32,6 +39,62 @@ void *nz_gpu_vram(size_t front, size_t back) { (void)front; (void)back; return N
 PcsxConfig Config;
 struct pl_data_t pl_data;
 uint32_t hSyncCount, frame_counter;
+
+static const struct { const char *name; uint32_t type; uint64_t config; } counters[] = {
+	{ "cycles", PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES },
+	{ "instructions", PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS },
+	{ "L1D reads", PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | PERF_COUNT_HW_CACHE_OP_READ << 8 |
+		PERF_COUNT_HW_CACHE_RESULT_ACCESS << 16 },
+	{ "L1D read misses", PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | PERF_COUNT_HW_CACHE_OP_READ << 8 |
+		PERF_COUNT_HW_CACHE_RESULT_MISS << 16 },
+	{ "L1D write misses", PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | PERF_COUNT_HW_CACHE_OP_WRITE << 8 |
+		PERF_COUNT_HW_CACHE_RESULT_MISS << 16 },
+};
+#define NCOUNTERS (sizeof counters / sizeof *counters)
+static int perf_fd[NCOUNTERS];
+
+static void perf_open(void)
+{
+	unsigned i;
+
+	for (i = 0; i < NCOUNTERS; i++) {
+		struct perf_event_attr a;
+
+		memset(&a, 0, sizeof a);
+		a.size = sizeof a;
+		a.type = counters[i].type;
+		a.config = counters[i].config;
+		a.disabled = 1;
+		a.exclude_kernel = 1;
+		/* the 74Kc has 4 counters: with more events the kernel takes turns, so scale */
+		a.read_format = PERF_FORMAT_TOTAL_TIME_ENABLED | PERF_FORMAT_TOTAL_TIME_RUNNING;
+		perf_fd[i] = syscall(SYS_perf_event_open, &a, 0, -1, -1, 0);
+		if (perf_fd[i] < 0)
+			perror(counters[i].name);
+	}
+}
+
+static void perf_switch(int on)
+{
+	unsigned i;
+
+	for (i = 0; i < NCOUNTERS; i++)
+		if (perf_fd[i] >= 0)
+			ioctl(perf_fd[i], on ? PERF_EVENT_IOC_ENABLE : PERF_EVENT_IOC_DISABLE, 0);
+}
+
+static void perf_print(unsigned frames)
+{
+	unsigned i;
+
+	for (i = 0; i < NCOUNTERS; i++) {
+		uint64_t v[3];
+
+		if (perf_fd[i] >= 0 && read(perf_fd[i], v, sizeof v) == sizeof v && v[2])
+			printf("  %-17s %12.0f per frame (counted %.0f%% of the time)\n", counters[i].name,
+			       (double)v[0] * v[1] / v[2] / frames, 100.0 * v[2] / v[1]);
+	}
+}
 
 static long long now_ns(void)
 {
@@ -81,12 +144,15 @@ int main(int argc, char **argv)
 		return 3;
 	}
 
+	if (getenv("NZ_PERF"))
+		perf_open();
 	for (r = 0; r < rounds; r++) {
 		long long t0, t;
 
 		GPU_freeze(0, &state);
 		frames = 0;
 		t0 = now_ns();
+		perf_switch(1);
 		for (i = 0; i < words; i += 1 + n) {
 			h = rec[i];
 			n = h >> 8;
@@ -104,6 +170,7 @@ int main(int argc, char **argv)
 				break;
 			}
 		}
+		perf_switch(0);
 		t = now_ns() - t0;
 		sum += t;
 		if (best < 0 || t < best)
@@ -111,9 +178,11 @@ int main(int argc, char **argv)
 	}
 
 	hash = 2166136261u;
-	for (i = 0; i < 1024 * 512; i++)
-		hash = (hash ^ ((uint16_t *)gpu.vram)[i]) * 16777619u;
+	for (i = 0; i < 1024 * 512; i++)	/* (as the PS1 lays it out, whatever the row stride) */
+		hash = (hash ^ gpu.vram[i / 1024 * NZ_VRAM_STRIDE + i % 1024]) * 16777619u;
 	printf("%u frames x %u rounds: best %.2f ms per frame (%.1f ms), average %.2f ms per frame; vram hash %08x\n",
 	       frames, rounds, best / 1e6 / frames, best / 1e6, sum / 1e6 / rounds / frames, hash);
+	if (getenv("NZ_PERF"))
+		perf_print(frames * rounds);
 	return 0;
 }

@@ -120,8 +120,15 @@ static inline T Max3 (const T a, const T b, const T c)
 #define	FRAME_BUFFER_SIZE	(1024*512*2)
 #define	FRAME_WIDTH			  1024
 #define	FRAME_HEIGHT		  512
-#define	FRAME_OFFSET(x,y)	(((y)<<10)+(x))
-#define FRAME_BYTE_STRIDE     2048
+// NZEUS: the distance between VRAM rows, in pixels. 1024 as on the PS1; a
+//  little more keeps the rows of the picture and of the textures from sharing
+//  the same few sets of a small processor cache (see gpulib/gpu.h)
+#ifndef NZ_VRAM_STRIDE
+#define NZ_VRAM_STRIDE 1024
+#endif
+#define FRAME_STRIDE          NZ_VRAM_STRIDE
+#define	FRAME_OFFSET(x,y)	((y)*FRAME_STRIDE+(x))
+#define FRAME_BYTE_STRIDE     (FRAME_STRIDE*2)
 #define FRAME_BYTES_PER_PIXEL 2
 
 static inline s32 GPU_DIV(s32 rs, s32 rt)

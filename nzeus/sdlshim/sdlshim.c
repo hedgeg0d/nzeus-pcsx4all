@@ -329,6 +329,15 @@ static void ge_wait(void) { hw_ge_wait(); }
 static uint16_t *vram_ge;
 static struct { int on; unsigned offs, w, h; } direct;
 
+/* VRAM rows are VS pixels apart in memory (the Makefile's VRAM_STRIDE, see
+ * src/gpu/gpulib/gpu.h); the GE's buffer is 1 MiB, so with VS > 1024 the
+ * last rows of VRAM lie past it, and a picture there is copied as before */
+#ifndef NZ_VRAM_STRIDE
+#define NZ_VRAM_STRIDE 1024
+#endif
+#define VS NZ_VRAM_STRIDE
+#define GE_BUF_BYTES 0x100000u
+
 void *nz_gpu_vram(size_t front, size_t back)
 {
 	const char *env = getenv("NZ_GE_DIRECT");
@@ -345,14 +354,15 @@ int nz_vout_direct(unsigned offs, int w, int h_vres, int h_disp, int rgb24)
 
 	if (!vram_ge || !ge_enabled || !hw_ge_ready() || menu_active || rgb24 || w <= 0 || h_vres <= 0) return 0;
 	if (h_disp > h_vres) {		/* as vout_update: the middle rows */
-		offs = (offs + ((unsigned)(h_disp - h_vres) >> 1) * 1024) & (1024 * 512 - 1);
+		offs = ((offs / VS + ((unsigned)(h_disp - h_vres) >> 1)) & 511) * VS + offs % VS;
 		h = (unsigned)h_vres;
 	} else if (h_disp < h_vres)
 		return 0;
 	offs &= ~1u;
-	x = offs % 1024;
-	y = offs / 1024;
+	x = offs % VS;
+	y = offs / VS;
 	if (x + (unsigned)w > 1024 || y + h > 512) return 0;
+	if ((offs + (h - 1) * VS + (unsigned)w) * 2 > GE_BUF_BYTES) return 0;
 	direct.on = 1;
 	direct.offs = offs;
 	direct.w = (unsigned)w;
@@ -367,7 +377,7 @@ static void vout_copy_now(SDL_Surface *s)
 	unsigned h = direct.h < (unsigned)s->h ? direct.h : (unsigned)s->h;
 
 	for (y = 0; y < h; y++)
-		memcpy((uint8_t *)s->pixels + (size_t)y * s->pitch, vram_ge + direct.offs + (size_t)y * 1024, w * 2);
+		memcpy((uint8_t *)s->pixels + (size_t)y * s->pitch, vram_ge + direct.offs + (size_t)y * VS, w * 2);
 }
 
 static int flip_real(SDL_Surface *s);
@@ -469,8 +479,8 @@ static int flip_real(SDL_Surface *s)
 
 			unsigned h = dbl ? direct.h / 2 : direct.h;
 
-			hw_ge_buffer_sync(direct.offs * 2, ((direct.h - 1) * 1024 + direct.w) * 2);
-			if (!hw_ge_copy_from_buffer(direct.offs * 2, direct.w, h, dbl ? 2048 : 1024)) {
+			hw_ge_buffer_sync(direct.offs * 2, ((direct.h - 1) * VS + direct.w) * 2);
+			if (!hw_ge_copy_from_buffer(direct.offs * 2, direct.w, h, dbl ? 2 * VS : VS)) {
 				hw_ge_src_bgr555(0);	/* the still copy is RGB565 */
 				hw_ge_stretch_with(direct.w, h, direct.w, 0, 0, SCR_W, SCR_H, ov, n);
 				hw_ge_src_bgr555(1);

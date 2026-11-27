@@ -23,6 +23,11 @@ PROFILE ?= $(HERE)pgo/nzeus-ps1.profdata
 # compiler-rt's profile runtime for mipsel (nzeus/profrt.sh builds it), for pgo-gen only
 PROFRT ?= $(HOME)/.cache/nzeus-research/compiler-rt-src/build-mipsel/libclang_rt.profile-mipsel.a
 
+# VRAM rows this many pixels apart (1024 on the PS1): with 1040 the rows stop
+# fighting over the same few sets of the 74Kc's data cache; the renderer took
+# 26% less time on a recording of Crash Bandicoot (gpubench), same picture
+VRAM_STRIDE ?= 1040
+
 OPT ?= -O3
 LTO ?= 1
 ifeq ($(LTO),1)
@@ -46,7 +51,7 @@ CFLAGS := -march=mips32r2 -mfp32 $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict
       -ffunction-sections -fdata-sections -std=gnu99 \
       -DSHMEM_MIRRORING -DUSE_BGR15 -DHW_SCALE -DFORCE_MEMCPY32 -DXA_HACK -DPSXREC -Dmips \
       -DSPU_PCSXREARMED -DUSE_GPULIB -DGPU_UNAI -DSPU_UPDATE_FREQ_DEFAULT=2 -DFORCED_XA_UPDATES_DEFAULT=1 \
-      -DHAVE_SDL '-DMCD1_FILE="mcd001.mcr"' '-DMCD2_FILE="mcd002.mcr"' \
+      -DNZ_VRAM_STRIDE=$(VRAM_STRIDE) -DHAVE_SDL '-DMCD1_FILE="mcd001.mcr"' '-DMCD2_FILE="mcd002.mcr"' \
       '-DINLINE=static __inline__' '-Dasm=__asm__ __volatile__' \
       -I$(S) -I$(S)/spu/spu_pcsxrearmed -I$(S)/gpu/gpu_unai -I$(S)/port/sdl -I$(S)/plugin_lib \
       -I$(S)/port/common -I$(HERE)sdlshim $(EXTRA_CFLAGS)

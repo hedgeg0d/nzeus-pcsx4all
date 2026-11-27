@@ -98,8 +98,8 @@ void gpuMoveImage(PtrUnion packet)
     s32 i,j;
     for(j=0; j<h0; j++)
       for(i=0; i<w0; i++)
-        psxVuw [(1024*((y1+j)&511))+((x1+i)&0x3ff)]=
-          psxVuw[(1024*((y0+j)&511))+((x0+i)&0x3ff)];
+        psxVuw [(FRAME_STRIDE*((y1+j)&511))+((x1+i)&0x3ff)]=
+          psxVuw[(FRAME_STRIDE*((y0+j)&511))+((x0+i)&0x3ff)];
   }
   else if ((x0&1)||(x1&1))
   {
@@ -107,7 +107,7 @@ void gpuMoveImage(PtrUnion packet)
     lpDst = lpSrc = (u16*)gpu_unai.vram;
     lpSrc += FRAME_OFFSET(x0, y0);
     lpDst += FRAME_OFFSET(x1, y1);
-    x1 = FRAME_WIDTH - w0;
+    x1 = FRAME_STRIDE - w0;
     do
     {
       x0=w0;
@@ -129,7 +129,7 @@ void gpuMoveImage(PtrUnion packet)
     lpDst += ((FRAME_OFFSET(x1, y1))>>1);
     if (w0&1)
     {
-      x1 = (FRAME_WIDTH - w0 +1)>>1;
+      x1 = (FRAME_STRIDE - w0 +1)>>1;
       w0>>=1;
       if (!w0)
       {
@@ -158,7 +158,7 @@ void gpuMoveImage(PtrUnion packet)
     }
     else
     {
-      x1 = (FRAME_WIDTH - w0)>>1;
+      x1 = (FRAME_STRIDE - w0)>>1;
       w0>>=1;
       do
       {
@@ -203,7 +203,7 @@ void gpuClearImage(PtrUnion packet)
   {
     u16* pixel = (u16*)gpu_unai.vram + FRAME_OFFSET(x0, y0);
     u16 rgb = GPU_RGB16(packet.U4[0]);
-    y0 = FRAME_WIDTH - w0;
+    y0 = FRAME_STRIDE - w0;
     do
     {
       x0=w0;
@@ -223,7 +223,7 @@ void gpuClearImage(PtrUnion packet)
     rgb |= (rgb<<16);
     if (w0&1)
     {
-      y0 = (FRAME_WIDTH - w0 +1)>>1;
+      y0 = (FRAME_STRIDE - w0 +1)>>1;
       w0>>=1;
       do
       {
@@ -240,7 +240,7 @@ void gpuClearImage(PtrUnion packet)
     }
     else
     {
-      y0 = (FRAME_WIDTH - w0)>>1;
+      y0 = (FRAME_STRIDE - w0)>>1;
       w0>>=1;
       do
       {

@@ -768,19 +768,19 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, u16 *pDst, u32 count)
       if (CF_TEXTMODE==1)    //  4bpp (CLUT)
       {
         u32 tu=(l_u>>10);
-        u32 tv=(l_v<<1)&(0xff<<11);
+        u32 tv=((l_v>>10)&0xff)*FRAME_BYTE_STRIDE;
         u8 rgb=((u8*)TBA_)[tv+(tu>>1)];
         uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
         if (!uSrc) goto endpolytext;
       }
       if (CF_TEXTMODE==2)    //  8bpp (CLUT)
       {
-        uSrc = CBA_[(((u8*)TBA_)[(l_u>>10)+((l_v<<1)&(0xff<<11))])];
+        uSrc = CBA_[(((u8*)TBA_)[(l_u>>10)+((l_v>>10)&0xff)*FRAME_BYTE_STRIDE])];
         if (!uSrc) goto endpolytext;
       }
       if (CF_TEXTMODE==3)    // 16bpp
       {
-        uSrc = TBA_[(l_u>>10)+((l_v)&(0xff<<10))];
+        uSrc = TBA_[(l_u>>10)+((l_v>>10)&0xff)*FRAME_STRIDE];
         if (!uSrc) goto endpolytext;
       }
 

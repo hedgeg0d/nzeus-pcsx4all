@@ -180,7 +180,7 @@ static noinline void get_gpu_info(uint32_t data)
 }
 
 // double, for overdraw guard, plus 4kb front guard,
-#define VRAM_SIZE ((1024 * 512 * 2 * 2) + 4096)
+#define VRAM_SIZE ((NZ_VRAM_STRIDE * 512 * 2 * 2) + 4096)
 
 //  Minimum 16-byte VRAM alignment needed by gpu_unai's pixel-skipping
 //  renderer/downscaler it uses in high res modes:
@@ -220,7 +220,7 @@ extern void *nz_gpu_vram(size_t front, size_t back) __attribute__((weak));
 
 static int allocate_vram(void)
 {
-  if (nz_gpu_vram && (gpu.vram = (uint16_t*)nz_gpu_vram(4096, VRAM_SIZE - 4096 - 1024*512*2)) != NULL)
+  if (nz_gpu_vram && (gpu.vram = (uint16_t*)nz_gpu_vram(4096, VRAM_SIZE - 4096 - NZ_VRAM_STRIDE*512*2)) != NULL)
   {
     vram_ptr_orig = NULL;  // (never freed: it lives as long as the process)
     return 0;
@@ -392,7 +392,7 @@ const unsigned char cmd_lengths[256] =
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 };
 
-#define VRAM_MEM_XY(x, y) &gpu.vram[(y) * 1024 + (x)]
+#define VRAM_MEM_XY(x, y) &gpu.vram[(y) * NZ_VRAM_STRIDE + (x)]
 
 static inline void do_vram_line(int x, int y, uint16_t *mem, int l, int is_read)
 {
@@ -763,13 +763,15 @@ long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
     case 1: // save
       if (gpu.cmd_len > 0)
         flush_cmd_buffer();
-      memcpy(freeze->psxVRam, gpu.vram, 1024 * 512 * 2);
+      for (i = 0; i < 512; i++)  // (saved as on the PS1: 1024 pixels a row)
+        memcpy(freeze->psxVRam + i * 2048, gpu.vram + i * NZ_VRAM_STRIDE, 2048);
       memcpy(freeze->ulControl, gpu.regs, sizeof(gpu.regs));
       memcpy(freeze->ulControl + 0xe0, gpu.ex_regs, sizeof(gpu.ex_regs));
       freeze->ulStatus = gpu.status.reg;
       break;
     case 0: // load
-      memcpy(gpu.vram, freeze->psxVRam, 1024 * 512 * 2);
+      for (i = 0; i < 512; i++)
+        memcpy(gpu.vram + i * NZ_VRAM_STRIDE, freeze->psxVRam + i * 2048, 2048);
       memcpy(gpu.regs, freeze->ulControl, sizeof(gpu.regs));
       memcpy(gpu.ex_regs, freeze->ulControl + 0xe0, sizeof(gpu.ex_regs));
       gpu.status.reg = freeze->ulStatus;

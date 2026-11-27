@@ -19,6 +19,15 @@
 
 #define CMD_BUFFER_LEN          1024
 
+// NZEUS: the distance between VRAM rows in memory, in pixels: 1024 as on
+//  the PS1, or a little more. With exactly 2048 bytes a row, the rows of the
+//  picture and of the textures that are 4 (or 8...) rows apart fall into the
+//  same sets of a small processor cache (the MIPS 74Kc's 32 KiB, 4 ways of
+//  8 KiB) and keep pushing each other out.
+#ifndef NZ_VRAM_STRIDE
+#define NZ_VRAM_STRIDE 1024
+#endif
+
 struct psx_gpu
 {
   uint32_t cmd_buffer[CMD_BUFFER_LEN];

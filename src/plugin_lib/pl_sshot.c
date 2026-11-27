@@ -26,6 +26,10 @@
 
 #include "plugin_lib.h"
 
+#ifndef NZ_VRAM_STRIDE	// NZEUS: VRAM row stride in pixels (see gpu/gpulib/gpu.h)
+#define NZ_VRAM_STRIDE 1024
+#endif
+
 #define RGB16(C)     ((((C)&(0x1f<<10))>>10) | (((C)&(0x1f<<5))<<1) | (((C)&(0x1f))<<11))
 #define RGB24(R,G,B) ((((R)&0xF8)<<8)|(((G)&0xFC)<<3)|(((B)&0xF8)>>3))
 
@@ -71,10 +75,10 @@ void pl_screenshot_160x120_rgb565(uint16_t *dst)
   if (vres == 480)
     y &= ~1;
 
-  src += y * 1024 + x;
+  src += y * NZ_VRAM_STRIDE + x;
 
   // Skip 1/2 of src lines for 240 vres, 3/4 of src lines for 480 vres
-  const int src_stride = (vres == 480) ? 1024 * 4 : 1024 * 2;
+  const int src_stride = (vres == 480) ? NZ_VRAM_STRIDE * 4 : NZ_VRAM_STRIDE * 2;
   const int dst_stride = 160;
 
   int scale_numer, scale_denom;
