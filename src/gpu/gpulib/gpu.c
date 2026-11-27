@@ -50,6 +50,10 @@ struct psx_gpu gpu;
 struct gpulib_config_t gpulib_config;
 
 static noinline int do_cmd_buffer(uint32_t *data, int count);
+
+// NZEUS: a recorder of what the GPU is told (nzeus/gpurec.c), NULL when off:
+//  tag 1 = GP0 words done, 2 = a GP1 (status) write, 3 = a frame shown
+void (*nz_gpu_rec)(int tag, const uint32_t *words, int n);
 static void finish_vram_transfer(int is_read);
 
 static noinline void do_cmd_reset(void)
@@ -297,6 +301,9 @@ void GPU_writeStatus(uint32_t data)
   static const short hres[8] = { 256, 368, 320, 384, 512, 512, 640, 640 };
   static const short vres[4] = { 240, 480, 256, 480 };
   uint32_t cmd = data >> 24;
+
+  if (unlikely(nz_gpu_rec != NULL))
+    nz_gpu_rec(2, &data, 1);
 
   if (cmd < ARRAY_SIZE(gpu.regs))
   {
@@ -604,6 +611,8 @@ static noinline int do_cmd_buffer(uint32_t *data, int count)
   if (old_e3 != gpu.ex_regs[3])
     decide_frameskip_allow(gpu.ex_regs[3]);
 
+  if (unlikely(nz_gpu_rec != NULL))
+    nz_gpu_rec(1, data, pos < count ? pos : count);
   return count - pos;
 }
 
@@ -780,6 +789,8 @@ long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
 
 void GPU_updateLace(void)
 {
+  if (unlikely(nz_gpu_rec != NULL))
+    nz_gpu_rec(3, NULL, 0);
   if (gpu.cmd_len > 0)
     flush_cmd_buffer();
   renderer_flush_queues();

@@ -60,7 +60,7 @@ SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxev
  recompiler/mips/recompiler recompiler/mips/mem_mapping recompiler/mips/mips_codegen recompiler/mips/mips_disasm
 CXXSRCS := gpu/gpu_unai/gpulib_if
 OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
-        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
+        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
 
 # PROF=1: the sampling profiler (prof.c) built in; the program is static, so
 # LD_PRELOAD cannot add it
@@ -91,6 +91,9 @@ $(OUT)/obj/host_asm.o: $(S)/recompiler/mips/host_asm.S
 $(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/gpurec.o: $(HERE)gpurec.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
 $(OUT)/obj/prof.o: $(HERE)prof.c
 	@mkdir -p $(OUT)/obj
 	$(CC) $(subst -w ,,$(CFLAGS)) -Wall -c $< -o $@
@@ -110,6 +113,16 @@ $(OUT)/obj/gamefont.o: $(GUI)/gamefont.c $(GUI)/gamefont.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 
+# gpubench: the GPU (gpulib + Unai) alone, playing back a gpurec recording
+GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o $(OUT)/obj/gpubench.o
+gpubench: $(OUT)/gpubench
+$(OUT)/gpubench: $(GPUBENCH_OBJS)
+	$(CXX) -march=mips32r2 -mfp32 $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -o $@
+	python3 $(HERE)fix-gnu-stack.py $@
+$(OUT)/obj/gpubench.o: $(HERE)gpubench.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+
 # A build that counts how often each piece of code runs: play with it on the
 # console (LLVM_PROFILE_FILE=/somewhere/%p.profraw), then pgo-merge the files.
 pgo-gen:
@@ -123,4 +136,4 @@ pgo-merge:
 clean:
 	rm -rf $(OUT) $(HERE)out-pgo-gen
 
-.PHONY: all pgo-gen pgo-merge clean
+.PHONY: all gpubench pgo-gen pgo-merge clean

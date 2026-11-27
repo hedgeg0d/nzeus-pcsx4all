@@ -410,6 +410,8 @@ static void overlays_prepare(void)
 	ovl_vol = osd_until ? (cur_vol < 0 ? 0 : cur_vol) : -1;
 }
 
+void nz_gpurec_frame(void);	/* gpurec.c */
+
 int SDL_Flip(SDL_Surface *s)
 {
 	long long t;
@@ -420,6 +422,7 @@ int SDL_Flip(SDL_Surface *s)
 		frame++;				/* change the half every second picture */
 		nz_ilace_parity = ilace_mode == IL_ALTERNATE ? (frame >> 1) & 1 : 0;
 	}
+	nz_gpurec_frame();
 	overlays_prepare();
 	t = mono_ns();
 	int r = flip_real(s);
