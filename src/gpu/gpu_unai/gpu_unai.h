@@ -129,6 +129,20 @@ static inline T Max3 (const T a, const T b, const T c)
 #define FRAME_STRIDE          NZ_VRAM_STRIDE
 #define	FRAME_OFFSET(x,y)	((y)*FRAME_STRIDE+(x))
 #define FRAME_BYTE_STRIDE     (FRAME_STRIDE*2)
+
+// NZEUS: while a row of a polygon is drawn, have the processor fetch the
+//  picture memory of the row below (where the next row will most likely be
+//  drawn) into its cache, instead of stalling on each line when it gets there
+#ifdef NZ_ROW_PREFETCH
+static inline void NZ_PREFETCH_ROW(u16 *p, int n)
+{
+  u16 *e = p + n;
+  for (p = (u16 *)((uintptr_t)p & ~(uintptr_t)31); p < e; p += 16)
+    __builtin_prefetch(p, 1);
+}
+#else
+#define NZ_PREFETCH_ROW(p, n) ((void)0)
+#endif
 #define FRAME_BYTES_PER_PIXEL 2
 
 static inline s32 GPU_DIV(s32 rs, s32 rt)

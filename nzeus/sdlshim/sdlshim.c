@@ -159,10 +159,13 @@ static void on_fatal(int sig)
 static void on_crash(int sig, siginfo_t *si, void *ucv)
 {
 	const ucontext_t *uc = ucv;
-	char line[160];
-	int n = snprintf(line, sizeof line, "nzeus-ps1: signal %d at pc=%08lx ra=%08lx sp=%08lx address=%p\n", sig,
+	char line[224];
+	int n = snprintf(line, sizeof line, "nzeus-ps1: signal %d at pc=%08lx ra=%08lx sp=%08lx address=%p"
+			 " a0-a3=%08lx %08lx %08lx %08lx\n", sig,
 			 (unsigned long)uc->uc_mcontext.pc, (unsigned long)uc->uc_mcontext.gregs[31],
-			 (unsigned long)uc->uc_mcontext.gregs[29], si->si_addr);
+			 (unsigned long)uc->uc_mcontext.gregs[29], si->si_addr,
+			 (unsigned long)uc->uc_mcontext.gregs[4], (unsigned long)uc->uc_mcontext.gregs[5],
+			 (unsigned long)uc->uc_mcontext.gregs[6], (unsigned long)uc->uc_mcontext.gregs[7]);
 
 	if (n > 0) write(2, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
 	on_fatal(sig);
@@ -368,7 +371,8 @@ void *nz_gpu_vram(size_t front, size_t size)
 
 	if (getenv("NZ_SHIM_NOFB") || (env && !atoi(env))) return NULL;
 	vram_ge = hw_ge_buffer(front, size > GE_BUF_BYTES ? size - GE_BUF_BYTES : 0);
-	fprintf(stderr, "nzeus-ps1: VRAM %s\n", vram_ge ? "in the GE's buffer" : "in ordinary memory");
+	fprintf(stderr, "nzeus-ps1: VRAM %s (%p, %zu bytes)\n", vram_ge ? "in the GE's buffer" : "in ordinary memory",
+		vram_ge, size);
 	return vram_ge;
 }
 

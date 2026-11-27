@@ -388,8 +388,10 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
         xb = FixedCeilToInt(x4);
         if ((xmin - xa) > 0) xa = xmin;
         if (xb > xmax) xb = xmax;
-        if ((xb - xa) > 0)
+        if ((xb - xa) > 0) {
+          NZ_PREFETCH_ROW(PixelBase + FRAME_STRIDE + xa, xb - xa);
           gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa));
+        }
       }
     }
   }
@@ -798,8 +800,10 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
         gpu_unai.v = v4;
 
         if (xb > xmax) xb = xmax;
-        if ((xb - xa) > 0)
+        if ((xb - xa) > 0) {
+          NZ_PREFETCH_ROW(PixelBase + FRAME_STRIDE + xa, xb - xa);
           gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa));
+        }
       }
     }
   }
@@ -1229,8 +1233,10 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
         gpu_unai.gCol = gpuPackGouraudCol(r4, g4, b4);
 
         if (xb > xmax) xb = xmax;
-        if ((xb - xa) > 0)
+        if ((xb - xa) > 0) {
+          NZ_PREFETCH_ROW(PixelBase + FRAME_STRIDE + xa, xb - xa);
           gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa));
+        }
       }
     }
   }
@@ -1741,6 +1747,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
           xb = xmax;
         }
         if ((xb - xa) > 0){
+          NZ_PREFETCH_ROW(PixelBase + FRAME_STRIDE + xa, xb - xa);
           gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa));
         }
       }
