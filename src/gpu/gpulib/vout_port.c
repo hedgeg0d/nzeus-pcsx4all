@@ -577,6 +577,15 @@ void vout_update(void)
 		} break;
 	}
 #else
+	{
+		// NZEUS: the front end may put the picture on the screen straight
+		//  out of VRAM (the 2D engine reads it there); then no copy here
+		extern int nz_vout_direct(unsigned offs, int w, int h_vres, int h_disp, int rgb24) __attribute__((weak));
+		if (nz_vout_direct && nz_vout_direct(src16_offs, w0, h0, h1, isRGB24)) {
+			video_flip();
+			return;
+		}
+	}
 	if (h1 > h0) {
 		src16_offs = (src16_offs + (((h1-h0) >> 1) * 1024)) & src16_offs_msk;
 		h1 = h0;

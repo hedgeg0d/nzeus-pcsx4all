@@ -210,8 +210,17 @@ static int map_vram(void)
   }
 }
 #else
+// NZEUS: the front end may place VRAM where the 2D engine reads it (front and
+//  overdraw guards around it are ordinary memory); NULL = allocate as usual
+extern void *nz_gpu_vram(size_t front, size_t back) __attribute__((weak));
+
 static int allocate_vram(void)
 {
+  if (nz_gpu_vram && (gpu.vram = (uint16_t*)nz_gpu_vram(4096, VRAM_SIZE - 4096 - 1024*512*2)) != NULL)
+  {
+    vram_ptr_orig = NULL;  // (never freed: it lives as long as the process)
+    return 0;
+  }
   gpu.vram = vram_ptr_orig = (uint16_t*)calloc(VRAM_SIZE + (VRAM_ALIGN-1), 1);
   if (gpu.vram != NULL)
   {
