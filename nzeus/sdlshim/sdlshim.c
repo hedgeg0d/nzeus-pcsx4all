@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <ucontext.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,20 @@ static void on_fatal(int sig)
 	raise(sig);
 }
 
+/* a crash: say where (the program is static, so the addresses are those of
+ * the file: llvm-symbolizer --obj=nzeus-ps1 ADDRESS on the PC), then as above */
+static void on_crash(int sig, siginfo_t *si, void *ucv)
+{
+	const ucontext_t *uc = ucv;
+	char line[160];
+	int n = snprintf(line, sizeof line, "nzeus-ps1: signal %d at pc=%08lx ra=%08lx sp=%08lx address=%p\n", sig,
+			 (unsigned long)uc->uc_mcontext.pc, (unsigned long)uc->uc_mcontext.gregs[31],
+			 (unsigned long)uc->uc_mcontext.gregs[29], si->si_addr);
+
+	if (n > 0) write(2, line, (size_t)n < sizeof line ? (size_t)n : sizeof line - 1);
+	on_fatal(sig);
+}
+
 SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags)
 {
 	(void)bpp; (void)flags;
@@ -163,7 +178,13 @@ SDL_Surface *SDL_SetVideoMode(int w, int h, int bpp, Uint32 flags)
 		if (!hooked) {
 			hooked = 1;
 			signal(SIGTERM, on_fatal); signal(SIGINT, on_fatal); signal(SIGHUP, on_fatal);
-			signal(SIGSEGV, on_fatal); signal(SIGBUS, on_fatal); signal(SIGABRT, on_fatal);
+			struct sigaction sa;
+
+			memset(&sa, 0, sizeof sa);
+			sa.sa_sigaction = on_crash;
+			sa.sa_flags = SA_SIGINFO;
+			sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGILL, &sa, NULL);
+			signal(SIGABRT, on_fatal);
 		}
 	}	/* (NZ_SHIM_NOFB: PC tests, no screen) */
 	free(surface.pixels);
@@ -338,12 +359,15 @@ static struct { int on; unsigned offs, w, h; } direct;
 #define VS NZ_VRAM_STRIDE
 #define GE_BUF_BYTES 0x100000u
 
-void *nz_gpu_vram(size_t front, size_t back)
+/* VRAM for gpulib: `size` bytes from its start, the first 1 MiB of them in
+ * the GE's buffer and the rest (the last rows, with VS > 1024, and the room
+ * for drawing past row 511) in ordinary memory right after it */
+void *nz_gpu_vram(size_t front, size_t size)
 {
 	const char *env = getenv("NZ_GE_DIRECT");
 
 	if (getenv("NZ_SHIM_NOFB") || (env && !atoi(env))) return NULL;
-	vram_ge = hw_ge_buffer(front, back);
+	vram_ge = hw_ge_buffer(front, size > GE_BUF_BYTES ? size - GE_BUF_BYTES : 0);
 	fprintf(stderr, "nzeus-ps1: VRAM %s\n", vram_ge ? "in the GE's buffer" : "in ordinary memory");
 	return vram_ge;
 }
