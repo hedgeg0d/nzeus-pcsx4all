@@ -54,7 +54,7 @@ CFLAGS := -march=mips32r2 -mfp32 $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict
       -DNZ_VRAM_STRIDE=$(VRAM_STRIDE) -DHAVE_SDL '-DMCD1_FILE="mcd001.mcr"' '-DMCD2_FILE="mcd002.mcr"' \
       '-DINLINE=static __inline__' '-Dasm=__asm__ __volatile__' \
       -I$(S) -I$(S)/spu/spu_pcsxrearmed -I$(S)/gpu/gpu_unai -I$(S)/port/sdl -I$(S)/plugin_lib \
-      -I$(S)/port/common -I$(HERE)sdlshim $(EXTRA_CFLAGS)
+      -I$(S)/port/common -I$(HERE)sdlshim -MMD -MP $(EXTRA_CFLAGS)
 
 SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxevents psxcommon \
  plugin_lib/plugin_lib plugin_lib/pl_sshot plugin_lib/perfmon psxinterpreter mdec decode_xa cdriso cdrom ppf sio pad \
@@ -140,5 +140,8 @@ pgo-merge:
 
 clean:
 	rm -rf $(OUT) $(HERE)out-pgo-gen
+
+# (the headers each object was built from: the renderer is mostly headers)
+-include $(wildcard $(OUT)/obj/*.d)
 
 .PHONY: all gpubench pgo-gen pgo-merge clean
