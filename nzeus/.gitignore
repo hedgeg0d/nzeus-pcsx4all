@@ -1,5 +1,2 @@
-out/
-out-pgo-gen/
+out*/
 prof.so
-out-prof/
-out-o2/
