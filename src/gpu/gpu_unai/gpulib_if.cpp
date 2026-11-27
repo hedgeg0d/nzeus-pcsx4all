@@ -278,7 +278,16 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
     switch (cmd)
     {
       case 0x02:
-        gpuClearImage(packet);
+        if (nz_ilace_fill_skip && gpu_unai.ilace_mask) {
+          // NZEUS: fill only the lines drawn this frame, one line at a time
+          s32 y0 = packet.S2[3], h0 = packet.S2[5] & 0x3ff, y;
+          for (y = y0; y < y0 + h0; y++) {
+            if ((y ^ nz_ilace_parity) & gpu_unai.ilace_mask) continue;
+            packet.S2[3] = y; packet.S2[5] = 1;
+            gpuClearImage(packet);
+          }
+        } else
+          gpuClearImage(packet);
         break;
 
       case 0x20:
@@ -715,6 +724,21 @@ void renderer_flush_queues(void)
 
 void renderer_set_interlace(int enable, int is_odd)
 {
+}
+
+int nz_ilace_parity, nz_ilace_fill_skip;
+
+// NZEUS: change the forced line skip ("interlace") while a game runs
+void nz_gpu_set_ilace(int v)
+{
+  gpu_unai_config_ext.ilace_force = v;
+  gpu_unai.config.ilace_force = v;
+  gpu_unai.ilace_mask = v;
+}
+
+int nz_gpu_get_ilace(void)
+{
+  return gpu_unai_config_ext.ilace_force;
 }
 
 // Handle any gpulib settings applicable to gpu_unai:

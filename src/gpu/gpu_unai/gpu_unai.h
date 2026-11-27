@@ -255,6 +255,11 @@ struct gpu_unai_t
   u32 DitherMatrix[64];   // Matrix of dither coefficients
 };
 
+// NZEUS: the line skip leaves out the lines where ((y ^ nz_ilace_parity) & ilace_mask)
+//  is not 0; with nz_ilace_fill_skip, fills leave them out too (so those lines keep
+//  the picture drawn the frame before). Set by the front end.
+extern "C" int nz_ilace_parity, nz_ilace_fill_skip;
+
 static gpu_unai_t gpu_unai;
 
 // Global config that frontend can alter.. Values are read in GPU_init().

@@ -217,7 +217,8 @@ done:
  return ns;
 }
 
-#if defined(THREAD_ENABLED) || defined(WANT_THREAD_CODE)
+// NZEUS: also used by the muted path in spu.c (nz_spu_mute)
+#if 1 // was: defined(THREAD_ENABLED) || defined(WANT_THREAD_CODE)
 static int SkipADSR(ADSRInfoEx *adsr, int ns_to)
 {
  int EnvelopeVol = adsr->EnvelopeVol;

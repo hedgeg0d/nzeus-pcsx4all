@@ -755,6 +755,11 @@ static void do_silent_chans(int ns_to, int silentch)
   }
 }
 
+// NZEUS: set by the front end while the volume is 0. The voices then only
+// move on (positions, envelopes, loop flags and IRQs, as for silent voices);
+// nothing is decoded, interpolated, mixed or put through the reverb.
+int nz_spu_mute;
+
 static void do_channels(int ns_to)
 {
  unsigned int mask;
@@ -762,7 +767,7 @@ static void do_channels(int ns_to)
  SPUCHAN *s_chan;
  int *SB, sinc;
 
- do_rvb = spu.rvb->StartAddr && spu_config.iUseReverb;
+ do_rvb = spu.rvb->StartAddr && spu_config.iUseReverb && !nz_spu_mute;
  if (do_rvb)
   memset(RVB, 0, ns_to * sizeof(RVB[0]) * 2);
 
@@ -770,6 +775,26 @@ static void do_channels(int ns_to)
  for (ch = 0; mask != 0; ch++, mask >>= 1) {
   if (mask & 1)
    StartSound(ch);
+ }
+
+ if (nz_spu_mute) {
+  mask = spu.dwChannelOn & 0xffffff;
+  for (ch = 0; mask != 0; ch++, mask >>= 1) {
+   if (!(mask & 1)) continue;
+   s_chan = &spu.s_chan[ch];
+   d = do_samples_skip(ch, ns_to);
+   d = SkipADSR(&s_chan->ADSRX, d);
+   if (d < ns_to) {
+    spu.dwChannelOn &= ~(1 << ch);
+    s_chan->ADSRX.EnvelopeVol = 0;
+   }
+  }
+  if (spu.rvb->StartAddr) {
+   spu.rvb->CurrAddr += ns_to / 2;
+   while (spu.rvb->CurrAddr >= 0x40000)
+    spu.rvb->CurrAddr -= 0x40000 - spu.rvb->StartAddr;
+  }
+  return;
  }
 
  mask = spu.dwChannelOn & 0xffffff;
