@@ -1,0 +1,117 @@
+# Builds nzeus-ps1: PCSX4ALL (with its MIPS dynamic recompiler) + the SDL shim,
+# for the NZEUS console (MIPS 74Kc, Debian 12 mipsel).
+#
+#   make -C nzeus                 # -O3, LTO and the profile in pgo/ (PGO)
+#   make -C nzeus PGO=0           # without the profile
+#   make -C nzeus pgo-gen         # a build that records a new profile (see README)
+#   make -C nzeus pgo-merge RAW="a.profraw b.profraw"
+#
+# Needs clang + lld, a Debian 12 mipsel sysroot in SYSROOT, and the nzeus-deck
+# tree in NZEUS_DECK (the console's screen, sound and 2D-engine code lives in
+# its apps/nzeus-gui).
+HERE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+SYSROOT ?= $(HOME)/.cache/nzeus-research/sysroot-bookworm-mipsel
+NZEUS_DECK ?= $(HOME)/Projects/nzeus-deck
+OUT ?= $(HERE)out
+GCCDIR := $(SYSROOT)/usr/lib/gcc/mipsel-linux-gnu/12
+GUI := $(NZEUS_DECK)/apps/nzeus-gui
+S := $(abspath $(HERE)../src)
+
+# PGO: the profile in pgo/ (taken with `make pgo-gen` on the console)
+PGO ?= 1
+PROFILE ?= $(HERE)pgo/nzeus-ps1.profdata
+# compiler-rt's profile runtime for mipsel (nzeus/profrt.sh builds it), for pgo-gen only
+PROFRT ?= $(HOME)/.cache/nzeus-research/compiler-rt-src/build-mipsel/libclang_rt.profile-mipsel.a
+
+OPT ?= -O3
+LTO ?= 1
+ifeq ($(LTO),1)
+OPT_C := $(OPT) -flto
+# lld's LTO puts small data in .sdata (gp-relative) unless told not to, which this
+# non-PIC, -G0 program cannot use
+OPT_LD := $(OPT) -flto -Wl,-mllvm,-mips-ssection-threshold=0
+else
+OPT_C := $(OPT)
+OPT_LD := $(OPT)
+endif
+ifeq ($(PGO),1)
+OPT_C += -fprofile-instr-use=$(PROFILE) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
+endif
+
+CXX := clang++ --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
+      -I$(SYSROOT)/usr/include/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu
+CC := clang --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
+      -I$(SYSROOT)/usr/include/mipsel-linux-gnu
+CFLAGS := -march=mips32r2 -mfp32 $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict-aliasing -w \
+      -ffunction-sections -fdata-sections -std=gnu99 \
+      -DSHMEM_MIRRORING -DUSE_BGR15 -DHW_SCALE -DFORCE_MEMCPY32 -DXA_HACK -DPSXREC -Dmips \
+      -DSPU_PCSXREARMED -DUSE_GPULIB -DGPU_UNAI -DSPU_UPDATE_FREQ_DEFAULT=2 -DFORCED_XA_UPDATES_DEFAULT=1 \
+      -DHAVE_SDL '-DMCD1_FILE="mcd001.mcr"' '-DMCD2_FILE="mcd002.mcr"' \
+      '-DINLINE=static __inline__' '-Dasm=__asm__ __volatile__' \
+      -I$(S) -I$(S)/spu/spu_pcsxrearmed -I$(S)/gpu/gpu_unai -I$(S)/port/sdl -I$(S)/plugin_lib \
+      -I$(S)/port/common -I$(HERE)sdlshim $(EXTRA_CFLAGS)
+
+SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxevents psxcommon \
+ plugin_lib/plugin_lib plugin_lib/pl_sshot plugin_lib/perfmon psxinterpreter mdec decode_xa cdriso cdrom ppf sio pad \
+ gte cheat gpu/gpulib/gpu gpu/gpulib/vout_port \
+ spu/spu_pcsxrearmed/spu spu/spu_pcsxrearmed/dma spu/spu_pcsxrearmed/freeze spu/spu_pcsxrearmed/out \
+ spu/spu_pcsxrearmed/nullsnd spu/spu_pcsxrearmed/registers spu/spu_pcsxrearmed/sdl \
+ port/sdl/port port/common/frontend port/common/cdrom_hacks \
+ recompiler/mips/recompiler recompiler/mips/mem_mapping recompiler/mips/mips_codegen recompiler/mips/mips_disasm
+CXXSRCS := gpu/gpu_unai/gpulib_if
+OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
+        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
+
+all: $(OUT)/nzeus-ps1
+
+# (the stack flag: see fix-gnu-stack.py)
+$(OUT)/nzeus-ps1: $(OBJS)
+	$(CXX) -march=mips32r2 -mfp32 $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ $(SYSROOT)/usr/lib/mipsel-linux-gnu/libz.a -lm -lpthread -lrt -o $@
+	python3 $(HERE)fix-gnu-stack.py $@
+
+define rule
+$(OUT)/obj/$(subst /,_,$(1)).o: $(S)/$(1).c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -c $$< -o $$@
+endef
+$(foreach f,$(SRCS),$(eval $(call rule,$(f))))
+$(OUT)/obj/gpu_gpu_unai_gpulib_if.o: $(S)/gpu/gpu_unai/gpulib_if.cpp
+	@mkdir -p $(OUT)/obj
+	$(CXX) $(subst -std=gnu99,-std=gnu++03 -fno-rtti -fno-exceptions,$(CFLAGS)) -c $< -o $@
+
+$(OUT)/obj/host_asm.o: $(S)/recompiler/mips/host_asm.S
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -x assembler-with-cpp -c $< -o $@
+$(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/font8.o: $(GUI)/font8.c $(GUI)/font8.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/hw_modern.o: $(GUI)/hw_modern.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/hw_ge.o: $(GUI)/hw_ge.c $(GUI)/hw_ge.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/gameui.o: $(GUI)/gameui.c $(GUI)/gameui.h $(GUI)/gamefont.h $(GUI)/font8.h $(GUI)/hw_ge.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/gamefont.o: $(GUI)/gamefont.c $(GUI)/gamefont.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+
+# A build that counts how often each piece of code runs: play with it on the
+# console (LLVM_PROFILE_FILE=/somewhere/%p.profraw), then pgo-merge the files.
+pgo-gen:
+	$(MAKE) -f $(HERE)Makefile OUT=$(HERE)out-pgo-gen OPT=-O2 LTO=0 PGO=0 \
+		EXTRA_CFLAGS=-fprofile-instr-generate \
+		"EXTRA_LDFLAGS=-Wl,-u,__llvm_profile_runtime -Wl,--whole-archive $(PROFRT) -Wl,--no-whole-archive"
+
+pgo-merge:
+	llvm-profdata merge -o $(PROFILE) $(RAW)
+
+clean:
+	rm -rf $(OUT) $(HERE)out-pgo-gen
+
+.PHONY: all pgo-gen pgo-merge clean
