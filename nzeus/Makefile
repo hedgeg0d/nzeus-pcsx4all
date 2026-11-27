@@ -43,9 +43,11 @@ ifeq ($(PGO),1)
 OPT_C += -fprofile-instr-use=$(PROFILE) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
 endif
 
-CXX := clang++ --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
+# ccache when it is installed (CCACHE= turns it off)
+CCACHE ?= $(shell command -v ccache)
+CXX := $(CCACHE) clang++ --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
       -I$(SYSROOT)/usr/include/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu
-CC := clang --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
+CC := $(CCACHE) clang --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
       -I$(SYSROOT)/usr/include/mipsel-linux-gnu
 CFLAGS := -march=mips32r2 -mfp32 $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict-aliasing -w \
       -ffunction-sections -fdata-sections -std=gnu99 \
