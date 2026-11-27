@@ -62,6 +62,12 @@ CXXSRCS := gpu/gpu_unai/gpulib_if
 OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
         $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
 
+# PROF=1: the sampling profiler (prof.c) built in; the program is static, so
+# LD_PRELOAD cannot add it
+ifeq ($(PROF),1)
+OBJS += $(OUT)/obj/prof.o
+endif
+
 all: $(OUT)/nzeus-ps1
 
 # (the stack flag: see fix-gnu-stack.py)
@@ -85,6 +91,9 @@ $(OUT)/obj/host_asm.o: $(S)/recompiler/mips/host_asm.S
 $(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+$(OUT)/obj/prof.o: $(HERE)prof.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(subst -w ,,$(CFLAGS)) -Wall -c $< -o $@
 $(OUT)/obj/font8.o: $(GUI)/font8.c $(GUI)/font8.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@

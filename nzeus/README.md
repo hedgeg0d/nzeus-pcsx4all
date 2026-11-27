@@ -61,12 +61,10 @@ statistics): -O2 53.5 fps on average, -O3 + LTO + PGO 57.0.
 The console has no perf tool. `prof.c` is a small sampling profiler:
 
 ```
-clang ... -shared -fPIC -o prof.so prof.c      (as nzeus-pcsx-rearmed builds it)
-NZ_PROF=/data/x.prof LD_PRELOAD=prof.so ...    (a dynamic program only)
-nzeus/prof.py /data/x.prof.PID LOCAL_COPY...
+make -C nzeus PROF=1 OUT=$PWD/nzeus/out-prof    # nzeus-ps1 with the profiler built in
+NZ_PROF=/data/x.prof NZ_PROF_SECONDS=600 nzeus-ps1 ...   (writes /data/x.prof.PID on exit)
+nzeus/prof.py x.prof.PID nzeus/out-prof/nzeus-ps1
 ```
-
-nzeus-ps1 is static, so LD_PRELOAD does not reach it; it needs prof.c linked in.
 
 ## Running
 
