@@ -21,6 +21,10 @@
 #include "psxcommon.h"
 #include "plugin_lib/plugin_lib.h"
 
+/* the console's player (nzeus/sdlshim): loads a savestate asked for from its menu, here, where
+ * psxRcntUpdate() expects LoadState() to be called */
+extern int nz_state_pending(void) __attribute__((weak));
+
 void EmuUpdate()
 {
 	pl_frame_limit();
@@ -32,5 +36,6 @@ void EmuUpdate()
 	//  See cache control port comments in psxmem.cpp psxMemWrite32().
 	if (psxRegs.writeok) {
 		pad_update();
+		if (nz_state_pending) nz_state_pending();
 	}
 }

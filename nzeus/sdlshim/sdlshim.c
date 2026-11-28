@@ -710,13 +710,80 @@ int SDL_JoystickEventState(int state) { return state; }
 /* ---------- settings menu (hold SELECT 2 s) ----------
  * Drawn by gameui.c over the darkened picture, straight into the screen. The
  * emulator stands still while it is open. */
-enum { M_FPS, M_SKIP, M_ILACE, M_GE, M_VOL, M_RESUME, M_QUIT, M_COUNT };
+/* ---------- save states ----------
+ * $HOME/.pcsx4all/sstates/NAME.st1 .. .st4, written by PCSX4ALL's own SaveState (the whole machine:
+ * memory, CPU, GPU, SPU, cards...). Written through a temporary file. PCSX4ALL's own menu does the
+ * same from inside the emulation, so doing it from the menu here (the frame flip) is the same place. */
+extern int SaveState(const char *file);			/* PCSX4ALL (misc.c): 0 = done */
+extern int LoadState(const char *file);
+#define STATE_SLOTS 4
+static int state_slot = 1;
+static char state_msg[48];				/* shown in the menu's bottom line until a key is pressed */
+
+static void state_path(int slot, char *out, size_t n)
+{
+	char name[256];
+	const char *home = getenv("HOME");
+
+	game_name(name, sizeof name);
+	snprintf(out, n, "%s/.pcsx4all/sstates/%s.st%d", home ? home : ".", name, slot);
+}
+
+static int state_exists(int slot)
+{
+	char path[600];
+	struct stat st;
+
+	state_path(slot, path, sizeof path);
+	return stat(path, &st) == 0 && st.st_size > 0;
+}
+
+static void nz_state_save(void)
+{
+	char path[600], tmp[610], dir[600], *p;
+	int ok;
+
+	state_path(state_slot, path, sizeof path);
+	snprintf(dir, sizeof dir, "%s", path);
+	if ((p = strrchr(dir, '/'))) { *p = 0; mkdir(dir, 0755); }	/* ($HOME/.pcsx4all is there already) */
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	ok = SaveState(tmp) == 0 && rename(tmp, path) == 0;
+	if (!ok) unlink(tmp);
+	fprintf(stderr, "STATE save slot %d: %s\n", state_slot, ok ? "ok" : "failed");
+	if (ok) snprintf(state_msg, sizeof state_msg, "Saved to slot %d", state_slot);
+	else snprintf(state_msg, sizeof state_msg, "Could not write the state");
+}
+
+/* The state is not loaded from the menu itself: PCSX4ALL's LoadState has to be called from EmuUpdate (psxcommon.c,
+ * once a frame, before the root counters are updated): psxRcntUpdate sees rcntFreezeLoaded and returns without
+ * touching the counters it just had reloaded. The menu only asks; EmuUpdate calls nz_state_pending(). */
+static char pending_load[600];
+
+static int nz_state_load(void)
+{
+	if (!state_exists(state_slot)) { snprintf(state_msg, sizeof state_msg, "Slot %d is empty", state_slot); return 0; }
+	state_path(state_slot, pending_load, sizeof pending_load);
+	return 1;
+}
+
+int nz_state_pending(void)
+{
+	char path[600];
+
+	if (!pending_load[0]) return 0;
+	snprintf(path, sizeof path, "%s", pending_load);
+	pending_load[0] = 0;
+	fprintf(stderr, "STATE load: %s\n", LoadState(path) == 0 ? "ok" : "failed");
+	return 1;
+}
+
+enum { M_FPS, M_SKIP, M_ILACE, M_GE, M_VOL, M_SLOT, M_SAVE, M_LOAD, M_RESUME, M_QUIT, M_COUNT };
 static uint16_t *menu_back, *menu_buf;		/* the darkened picture behind the menu; the menu drawn over it */
 
 static void menu_draw(int sel)
 {
 	static const char *const skip_names[] = { "auto", "off", "1", "2", "3" };
-	char vol[8];
+	char vol[8], slot[16];
 	GameMenuItem it[M_COUNT];
 
 	snprintf(vol, sizeof vol, "%d%%", cur_vol < 0 ? 0 : cur_vol);
@@ -725,6 +792,10 @@ static void menu_draw(int sel)
 	it[M_ILACE] = (GameMenuItem){ "Line skip", ilace_names[ilace_mode] };
 	it[M_GE] = (GameMenuItem){ "GE scaling", !hw_ge_ready() ? "n/a" : ge_enabled ? "on" : "off" };
 	it[M_VOL] = (GameMenuItem){ "Volume", vol };
+	snprintf(slot, sizeof slot, "%d: %s", state_slot, state_exists(state_slot) ? "used" : "empty");
+	it[M_SLOT] = (GameMenuItem){ "State slot", slot };
+	it[M_SAVE] = (GameMenuItem){ "Save state", NULL };
+	it[M_LOAD] = (GameMenuItem){ "Load state", NULL };
 	it[M_RESUME] = (GameMenuItem){ "Back to game", NULL };
 	it[M_QUIT] = (GameMenuItem){ "Save and quit", NULL };
 	{
@@ -732,7 +803,7 @@ static void menu_draw(int sel)
 
 		gameui_menu_box(M_COUNT, &bx, &by, &bw, &bh);
 		gameui_copy_rect(menu_buf, menu_back, bx, by, bw, bh);	/* (in ordinary memory) */
-		gameui_menu(menu_buf, "PlayStation settings", it, M_COUNT, sel, "LEFT / RIGHT change     SELECT back");
+		gameui_menu(menu_buf, "PlayStation settings", it, M_COUNT, sel, state_msg[0] ? state_msg : "LEFT / RIGHT change     SELECT back");
 		gameui_copy_rect(fb, menu_buf, bx, by, bw, bh);		/* only the menu's rectangle goes to the screen */
 	}
 }
@@ -768,6 +839,7 @@ static void run_menu(SDL_Surface *s)
 				if (ev.value == 2 && ev.code != KEY_UP && ev.code != KEY_DOWN &&
 				    ev.code != KEY_LEFT && ev.code != KEY_RIGHT) continue;	/* (a held key repeats: only the arrows) */
 				redraw = 1;
+				state_msg[0] = 0;
 				switch (ev.code) {
 				case KEY_UP: sel = (sel + M_COUNT - 1) % M_COUNT; break;
 				case KEY_DOWN: sel = (sel + 1) % M_COUNT; break;
@@ -780,7 +852,10 @@ static void run_menu(SDL_Surface *s)
 						config_save(); nz_cfg_save(ge_changed);
 						if (sioSyncMcds) sioSyncMcds();
 						exit(0);
-					} else step = 1;
+					}
+					else if (sel == M_SAVE) nz_state_save();
+					else if (sel == M_LOAD) { if (nz_state_load()) open = 0; }
+					else step = 1;
 					break;
 				case KEY_ESC: if (ev.value == 1) open = 0; break;	/* SELECT again: back to the game */
 				case KEY_VOLUMEUP: if (ev.value == 1) volume_step(10); break;
@@ -797,6 +872,7 @@ static void run_menu(SDL_Surface *s)
 				case M_ILACE: ilace_mode = (ilace_mode + IL_COUNT + step) % IL_COUNT; ilace_apply(); break;
 				case M_GE: if (hw_ge_ready()) { ge_wait(); ge_enabled = !ge_enabled; ge_changed = 1; } break;
 				case M_VOL: volume_step(10 * step); break;
+				case M_SLOT: state_slot = (state_slot - 1 + STATE_SLOTS + step) % STATE_SLOTS + 1; break;
 				}
 			}
 		if (redraw) { menu_draw(sel); redraw = 0; }
