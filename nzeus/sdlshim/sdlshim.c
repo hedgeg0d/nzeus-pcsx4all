@@ -28,6 +28,7 @@
 #include "SDL.h"
 #include "hw.h"
 #include "hw_ge.h"
+#include "select_hold.h"
 #include "gameui.h"
 #include <sys/stat.h>
 #include "psxcommon.h"
@@ -603,7 +604,8 @@ static const struct { int key; SDLKey sym; } keymap[] = {
 static int devfd[4], ndev;
 static Uint8 keystate[SDLK_LAST + 1];
 #define MENU_HOLD_MS 2000
-static unsigned sel_held_since, sel_tap_until;
+static SelectHold sel_hold;
+static unsigned sel_tap_until;
 static int sel_swallow;
 
 static void open_buttons(void)
@@ -671,7 +673,6 @@ static int read_buttons(SDL_Event *e)
 		unsigned t = SDL_GetTicks();
 
 		if (sel_tap_until && (int)(t - sel_tap_until) >= 0) { keystate[SDLK_ESCAPE] = 0; sel_tap_until = 0; }
-		if (sel_held_since && t - sel_held_since >= MENU_HOLD_MS) { sel_held_since = 0; sel_swallow = 1; menu_wanted = 1; }
 	}
 	for (i = 0; i < ndev; i++)
 		while (read(devfd[i], &ev, sizeof ev) == (ssize_t)sizeof ev) {
@@ -679,16 +680,16 @@ static int read_buttons(SDL_Event *e)
 			if (ev.value == 1 && ev.code == KEY_VOLUMEUP) volume_step(10);
 			if (ev.value == 1 && ev.code == KEY_VOLUMEDOWN) volume_step(-10);
 			if (ev.code == KEY_ESC) {
-				if (ev.value == 1) { sel_held_since = SDL_GetTicks() | 1; sel_swallow = 0; continue; }
+				if (ev.value == 1) { select_hold_start(&sel_hold, SDL_GetTicks()); sel_swallow = 0; continue; }
 				if (sel_swallow) { sel_swallow = 0; continue; }
-				if (sel_held_since) {			/* a short press: give the game a press now and a release soon */
-					sel_held_since = 0;
+				if (sel_hold.active) {			/* a short press: give the game a press now and a release soon */
+					select_hold_cancel(&sel_hold);
 					keystate[SDLK_ESCAPE] = 1;
 					sel_tap_until = SDL_GetTicks() + 100;
 					continue;
 				}
-			} else if (ev.value == 1 && sel_held_since) {	/* SELECT + another button: a combination for the game */
-				sel_held_since = 0;
+			} else if (ev.value == 1 && sel_hold.active) {	/* SELECT + another button: a combination for the game */
+				select_hold_cancel(&sel_hold);
 				keystate[SDLK_ESCAPE] = 1;
 			}
 			for (k = 0; k < sizeof keymap / sizeof *keymap; k++)
@@ -698,6 +699,9 @@ static int read_buttons(SDL_Event *e)
 				exit(0);					/* (PCSX4ALL's atexit handler cleans up) */
 			}
 		}
+	if (select_hold_due(&sel_hold, SDL_GetTicks(), MENU_HOLD_MS)) {
+		select_hold_cancel(&sel_hold); sel_swallow = 1; menu_wanted = 1;
+	}
 	(void)e;
 	return 0;
 }
@@ -898,7 +902,8 @@ static void run_menu(SDL_Surface *s)
 	config_save();
 	nz_cfg_save(ge_changed);
 	memset(keystate, 0, sizeof keystate);
-	sel_held_since = sel_tap_until = 0;
+	select_hold_cancel(&sel_hold);
+	sel_tap_until = 0;
 	sel_swallow = 0;
 	pl_resume();
 	audio_paused = 0;

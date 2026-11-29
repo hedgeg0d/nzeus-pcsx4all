@@ -118,7 +118,7 @@ $(OUT)/obj/gpu_gpu_unai_gpulib_if.o: $(S)/gpu/gpu_unai/gpulib_if.cpp
 $(OUT)/obj/host_asm.o: $(S)/recompiler/mips/host_asm.S
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -x assembler-with-cpp -c $< -o $@
-$(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h
+$(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h $(GUI)/select_hold.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 $(OUT)/obj/gpurec.o: $(HERE)gpurec.c
