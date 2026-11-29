@@ -63,10 +63,6 @@ static size_t fb_size;
 static SDL_Surface surface;
 static SDL_PixelFormat pixfmt;
 
-/* the two small hw.c functions hw_modern.c needs */
-int hw_backlight_value(int percent) { return percent; }
-int hw_battery_from_adc(int b) { return b; }
-
 /* ---------- time ---------- */
 Uint32 SDL_GetTicks(void)
 {

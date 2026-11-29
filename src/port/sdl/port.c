@@ -5,6 +5,7 @@
 */
 
 #include <dirent.h>
+#include <strings.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -1197,6 +1198,27 @@ int main (int argc, char **argv)
 
   // Load config from file.
   config_load();
+
+  /* NZEUS: BIOS files are in the Deck's BIOS folder (NZ_GAMES_BIOS, on the SD
+   * card). An original BIOS found there is used; without one, the HLE BIOS. */
+  {
+    static const char *const known[] = { "scph1001.bin", "scph5501.bin", "scph7001.bin", "scph7502.bin",
+                                         "scph5500.bin", "scph5502.bin", "scph101.bin", "scph1000.bin" };
+    const char *dir = getenv("NZ_GAMES_BIOS");
+    if (dir && *dir && strlen(dir) < sizeof(Config.BiosDir)) {
+      DIR *d = opendir(dir);
+      struct dirent *e;
+      int best = -1, k;
+      strcpy(Config.BiosDir, dir);
+      while (d && (e = readdir(d)))
+        for (k = 0; k < (int)(sizeof(known) / sizeof(known[0])); k++)
+          if (!strcasecmp(e->d_name, known[k]) && (best < 0 || k < best)) best = k;
+      if (d) closedir(d);
+      Config.HLE = best < 0;
+      if (best >= 0) strcpy(Config.Bios, known[best]);
+      printf("BIOS: %s\n", best >= 0 ? known[best] : "HLE (no BIOS file in NZ_GAMES_BIOS)");
+    }
+  }
   if (Config.Analog_Mode < 0 || Config.Analog_Mode > 2) Config.Analog_Mode = 0;
 
   // Check if LastDir exists.

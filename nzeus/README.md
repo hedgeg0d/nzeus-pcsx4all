@@ -14,12 +14,20 @@ SDL. `sdlshim/` provides exactly the SDL calls PCSX4ALL makes:
 | | |
 |---|---|
 | Screen | the console's 2D engine (GE) reads the PS1 video memory, converts its 15-bit colours and stretches the picture over the 640x480 screen; without the GE driver the processor does it (`/dev/fb0`, same checks as `nzeus-retro`) |
-| Sound | a thread asks the emulator for 44100 Hz stereo and writes it to the ALSA card through nzeus-deck's `apps/nzeus-gui/hw_modern.c` |
+| Sound | a thread asks the emulator for 44100 Hz stereo and writes it to the ALSA card through nzeus-emulators' `common/hw_sound.c` |
 | Buttons | same keys as `nzeus-retro`; **SELECT + START** leaves (memory cards are flushed first), Vol+/Vol- change the volume |
 
 Key map (PCSX4ALL's own, as on the Dingoo/GCW): D-pad = D-pad, A(ctrl) = Circle,
 B(alt) = Cross, X(space) = Triangle, Y(shift) = Square, L/R = L1/R1,
 PgUp/PgDn = L2/R2.
+
+On NZEUS Deck it is the App Store package `nzeus-ps1` (packed by
+[nzeus-emulators](https://github.com/hedgeg0d/nzeus-emulators)), started as
+`nzeus-ps1 -iso GAME` with `HOME` = the Deck's PlayStation saves folder: memory
+cards, save states and settings go to `$HOME/.pcsx4all`. BIOS files are looked
+for in `NZ_GAMES_BIOS` (the Deck's BIOS folder on the SD card): an original
+BIOS found there (`scph1001.bin`, `scph5501.bin`, `scph7001.bin`, ..., any case)
+is used, otherwise PCSX4ALL's HLE BIOS.
 
 ## Building
 
@@ -29,9 +37,9 @@ make -C nzeus PGO=0 LTO=0 OPT=-O2
 ```
 
 Needs clang + lld, a Debian 12 mipsel sysroot (`SYSROOT`, with `zlib1g-dev`
-unpacked into it) and the nzeus-deck tree (`NZEUS_DECK`, default
-`~/Projects/nzeus-deck`): the screen, sound and GE code is shared with the Deck
-and lives in its `apps/nzeus-gui`.
+unpacked into it) and the nzeus-emulators tree (`NZEUS_EMULATORS`, default
+`~/Projects/nzeus-emulators`): the screen, sound, GE and menu code is shared
+with the other players and lives in its `common/`.
 
 The recompiler writes absolute addresses, so everything is built without
 position-independent code, and the program is linked **statically** (a

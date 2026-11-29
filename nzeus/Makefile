@@ -6,15 +6,15 @@
 #   make -C nzeus pgo-gen         # a build that records a new profile (see README)
 #   make -C nzeus pgo-merge RAW="a.profraw b.profraw"
 #
-# Needs clang + lld, a Debian 12 mipsel sysroot in SYSROOT, and the nzeus-deck
-# tree in NZEUS_DECK (the console's screen, sound and 2D-engine code lives in
-# its apps/nzeus-gui).
+# Needs clang + lld, a Debian 12 mipsel sysroot in SYSROOT, and the
+# nzeus-emulators tree in NZEUS_EMULATORS (the screen, sound, GE and menu code
+# shared with the other players lives in its common/).
 HERE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 SYSROOT ?= $(HOME)/.cache/nzeus-research/sysroot-bookworm-mipsel
-NZEUS_DECK ?= $(HOME)/Projects/nzeus-deck
+NZEUS_EMULATORS ?= $(HOME)/Projects/nzeus-emulators
 OUT ?= $(HERE)out
 GCCDIR := $(SYSROOT)/usr/lib/gcc/mipsel-linux-gnu/12
-GUI := $(NZEUS_DECK)/apps/nzeus-gui
+GUI := $(NZEUS_EMULATORS)/common
 S := $(abspath $(HERE)../src)
 
 # PGO: the profile in pgo/ (taken with `make pgo-gen` on the console)
@@ -67,7 +67,7 @@ SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxev
  recompiler/mips/recompiler recompiler/mips/mem_mapping recompiler/mips/mips_codegen recompiler/mips/mips_disasm
 CXXSRCS := gpu/gpu_unai/gpulib_if
 OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
-        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
+        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_sound.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
 
 # PROF=1: the sampling profiler (prof.c) built in; the program is static, so
 # LD_PRELOAD cannot add it
@@ -107,7 +107,7 @@ $(OUT)/obj/prof.o: $(HERE)prof.c
 $(OUT)/obj/font8.o: $(GUI)/font8.c $(GUI)/font8.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
-$(OUT)/obj/hw_modern.o: $(GUI)/hw_modern.c
+$(OUT)/obj/hw_sound.o: $(GUI)/hw_sound.c $(GUI)/hw.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 $(OUT)/obj/hw_ge.o: $(GUI)/hw_ge.c $(GUI)/hw_ge.h
