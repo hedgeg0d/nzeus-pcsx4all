@@ -33,10 +33,16 @@ is used, otherwise PCSX4ALL's HLE BIOS.
 
 ```
 make -C nzeus                   # out/nzeus-ps1: -O3, LTO and the profile in pgo/
+make -C nzeus TOOLCHAIN=gcc     # out-gcc/nzeus-ps1: GCC, -mtune=74kc, LTO
 make -C nzeus PGO=0 LTO=0 OPT=-O2
 ```
 
-Needs clang + lld, a Debian 12 mipsel sysroot (`SYSROOT`, with `zlib1g-dev`
+The default build uses clang + lld. The GCC build uses the mipsel-linux-gnu
+cross C and C++ compilers and GNU binutils (set GCC_SUFFIX=-12 for versioned
+compiler names). It targets MIPS32r2 with 74Kc scheduling. The bundled LLVM
+profile is specific to Clang, so GCC builds default to PGO=0.
+
+Both builds need a Debian 12 mipsel sysroot (`SYSROOT`, with `zlib1g-dev`
 unpacked into it) and the nzeus-emulators tree (`NZEUS_EMULATORS`, default
 `~/Projects/nzeus-emulators`): the screen, sound, GE and menu code is shared
 with the other players and lives in its `common/`.

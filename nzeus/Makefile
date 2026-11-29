@@ -12,13 +12,18 @@
 HERE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
 SYSROOT ?= $(HOME)/.cache/nzeus-research/sysroot-bookworm-mipsel
 NZEUS_EMULATORS ?= $(HOME)/Projects/nzeus-emulators
+TOOLCHAIN ?= clang
+ifeq ($(TOOLCHAIN),gcc)
+OUT ?= $(HERE)out-gcc
+else
 OUT ?= $(HERE)out
+endif
 GCCDIR := $(SYSROOT)/usr/lib/gcc/mipsel-linux-gnu/12
 GUI := $(NZEUS_EMULATORS)/common
 S := $(abspath $(HERE)../src)
 
 # PGO: the profile in pgo/ (taken with `make pgo-gen` on the console)
-PGO ?= 1
+PGO ?= $(if $(filter gcc,$(TOOLCHAIN)),0,1)
 PROFILE ?= $(HERE)pgo/nzeus-ps1.profdata
 # compiler-rt's profile runtime for mipsel (nzeus/profrt.sh builds it), for pgo-gen only
 PROFRT ?= $(HOME)/.cache/nzeus-research/compiler-rt-src/build-mipsel/libclang_rt.profile-mipsel.a
@@ -30,26 +35,44 @@ VRAM_STRIDE ?= 1040
 
 OPT ?= -O3
 LTO ?= 1
+ARCH := -march=mips32r2 -mfp32
 ifeq ($(LTO),1)
 OPT_C := $(OPT) -flto
 # lld's LTO puts small data in .sdata (gp-relative) unless told not to, which this
 # non-PIC, -G0 program cannot use
-OPT_LD := $(OPT) -flto -Wl,-mllvm,-mips-ssection-threshold=0
+OPT_LD := $(OPT) -flto
+ifeq ($(TOOLCHAIN),clang)
+OPT_LD += -Wl,-mllvm,-mips-ssection-threshold=0
+endif
 else
 OPT_C := $(OPT)
 OPT_LD := $(OPT)
 endif
 ifeq ($(PGO),1)
+ifneq ($(TOOLCHAIN),clang)
+$(error The bundled PGO profile requires TOOLCHAIN=clang)
+endif
 OPT_C += -fprofile-instr-use=$(PROFILE) -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date
 endif
 
 # ccache when it is installed (CCACHE= turns it off)
 CCACHE ?= $(shell command -v ccache)
+ifeq ($(TOOLCHAIN),gcc)
+CROSS_COMPILE ?= mipsel-linux-gnu-
+GCC_SUFFIX ?=
+ARCH += -mtune=74kc
+CC := $(CCACHE) $(CROSS_COMPILE)gcc$(GCC_SUFFIX) --sysroot=$(SYSROOT)
+CXX := $(CCACHE) $(CROSS_COMPILE)g++$(GCC_SUFFIX) --sysroot=$(SYSROOT) -isystem $(SYSROOT)/usr/include/mipsel-linux-gnu/c++/12
+else ifeq ($(TOOLCHAIN),clang)
 CXX := $(CCACHE) clang++ --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
       -I$(SYSROOT)/usr/include/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu/c++/12 -I$(SYSROOT)/usr/include/mipsel-linux-gnu
 CC := $(CCACHE) clang --target=mipsel-linux-gnu --sysroot=$(SYSROOT) -fuse-ld=lld -B$(GCCDIR) -L$(GCCDIR) \
       -I$(SYSROOT)/usr/include/mipsel-linux-gnu
-CFLAGS := -march=mips32r2 -mfp32 $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict-aliasing -w \
+else
+$(error Unknown TOOLCHAIN=$(TOOLCHAIN))
+endif
+WARN_CFLAGS ?= -w
+CFLAGS := $(ARCH) $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict-aliasing $(WARN_CFLAGS) \
       -ffunction-sections -fdata-sections -std=gnu99 \
       -DSHMEM_MIRRORING -DUSE_BGR15 -DHW_SCALE -DFORCE_MEMCPY32 -DXA_HACK -DPSXREC -Dmips \
       -DSPU_PCSXREARMED -DUSE_GPULIB -DGPU_UNAI -DSPU_UPDATE_FREQ_DEFAULT=2 -DFORCED_XA_UPDATES_DEFAULT=1 \
@@ -79,7 +102,7 @@ all: $(OUT)/nzeus-ps1
 
 # (the stack flag: see fix-gnu-stack.py)
 $(OUT)/nzeus-ps1: $(OBJS)
-	$(CXX) -march=mips32r2 -mfp32 $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ $(SYSROOT)/usr/lib/mipsel-linux-gnu/libz.a -lm -lpthread -lrt -o $@
+	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ $(SYSROOT)/usr/lib/mipsel-linux-gnu/libz.a -lm -lpthread -lrt -o $@
 	python3 $(HERE)fix-gnu-stack.py $@
 
 define rule
@@ -124,7 +147,7 @@ $(OUT)/obj/gamefont.o: $(GUI)/gamefont.c $(GUI)/gamefont.h
 GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o $(OUT)/obj/gpubench.o
 gpubench: $(OUT)/gpubench
 $(OUT)/gpubench: $(GPUBENCH_OBJS)
-	$(CXX) -march=mips32r2 -mfp32 $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -o $@
+	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -o $@
 	python3 $(HERE)fix-gnu-stack.py $@
 $(OUT)/obj/gpubench.o: $(HERE)gpubench.c
 	@mkdir -p $(OUT)/obj

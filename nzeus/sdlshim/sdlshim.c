@@ -141,8 +141,23 @@ static void close_screen(void)
 /* killed or crashed: the screen must go back to the Deck's 32-bit mode, or the Deck refuses to start */
 extern int __llvm_profile_write_file(void) __attribute__((weak));	/* in a PGO training build only */
 
+extern void __gcov_dump(void) __attribute__((weak));
+static volatile sig_atomic_t finish_gcc_training;
+
+static void finish_training_if_requested(void)
+{
+	if (!finish_gcc_training) return;
+	__gcov_dump();
+	SDL_Quit();
+	_exit(0);
+}
+
 static void on_fatal(int sig)
 {
+	if (__gcov_dump && (sig == SIGTERM || sig == SIGINT || sig == SIGHUP)) {
+		finish_gcc_training = 1;
+		return;
+	}
 	close_screen();
 	if (__llvm_profile_write_file && (sig == SIGTERM || sig == SIGINT || sig == SIGHUP)) __llvm_profile_write_file();
 	if (sig == SIGTERM || sig == SIGINT || sig == SIGHUP) _exit(0);
@@ -448,6 +463,7 @@ void nz_gpurec_frame(void);	/* gpurec.c */
 
 int SDL_Flip(SDL_Surface *s)
 {
+	finish_training_if_requested();
 	long long t;
 
 	if (menu_wanted) { menu_wanted = 0; run_menu(s); }
@@ -688,6 +704,7 @@ static int read_buttons(SDL_Event *e)
 
 Uint8 *SDL_GetKeyState(int *numkeys)
 {
+	finish_training_if_requested();
 	read_buttons(NULL);
 	if (numkeys) *numkeys = SDLK_LAST + 1;
 	return keystate;

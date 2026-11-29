@@ -754,14 +754,11 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, u16 *pDst, u32 count)
         if ((bMsk>>((((uintptr_t)pDst)>>1)&7))&1) goto endpolytext;
       }
       #endif
-      if (CF_MASKCHECK || CF_BLEND)
+      if (CF_MASKCHECK)
       {
         uDst = *pDst;
+        if (uDst & 0x8000) goto endpolytext;
       }
-      if (CF_MASKCHECK) if (uDst&0x8000)
-        {
-          goto endpolytext;
-        }
 
       //senquack - adapted to work with new 22.10 fixed point routines:
       //           (UNAI originally used 16.16)
@@ -786,6 +783,9 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, u16 *pDst, u32 count)
 
       // Save source MSB, as blending or lighting will not (Silent Hill)
       if (CF_BLEND || CF_LIGHT) srcMSB = uSrc & 0x8000;
+
+      if (!CF_MASKCHECK && CF_BLEND && srcMSB)
+        uDst = *pDst;
 
       // When textured, only dither when LIGHT (texture blend) is enabled
       // LIGHT &&  BLEND => dither

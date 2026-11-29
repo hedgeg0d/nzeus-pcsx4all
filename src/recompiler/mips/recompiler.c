@@ -666,7 +666,14 @@ __attribute__((noinline)) static void recFunc(void *fn)
  * IMPORTANT: Functions containing inline ASM should have attribute 'noinline'.
  *            Crashes at callsites can occur otherwise, at least with GCC 4.xx.
  */
-__attribute__((noinline)) void recExecute_indirect_return_lut()
+/* The dispatch assembly owns the caller-saved registers. GCC's gcov
+ * instrumentation must not carry a counter pointer across it. */
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 8
+#define REC_DISPATCH_ATTR __attribute__((noinline, no_profile_instrument_function))
+#else
+#define REC_DISPATCH_ATTR __attribute__((noinline))
+#endif
+REC_DISPATCH_ATTR void recExecute_indirect_return_lut()
 {
 	// Set block_ret_addr to 0, so generated code uses indirect returns
 	block_ret_addr = block_fast_ret_addr = 0;
@@ -831,7 +838,7 @@ __asm__ __volatile__ (
  * IMPORTANT: Functions containing inline ASM should have attribute 'noinline'.
  *            Crashes at callsites can occur otherwise, at least with GCC 4.xx.
  */
-__attribute__((noinline)) static void recExecute_indirect_return_mmap()
+REC_DISPATCH_ATTR static void recExecute_indirect_return_mmap()
 {
 	// Set block_ret_addr to 0, so generated code uses indirect returns
 	block_ret_addr = block_fast_ret_addr = 0;
@@ -1000,7 +1007,7 @@ __asm__ __volatile__ (
  * IMPORTANT: Functions containing inline ASM should have attribute 'noinline'.
  *            Crashes at callsites can occur otherwise, at least with GCC 4.xx.
  */
-__attribute__((noinline)) static void recExecute_direct_return_lut()
+REC_DISPATCH_ATTR static void recExecute_direct_return_lut()
 {
 __asm__ __volatile__ (
 // NOTE: <BD> indicates an instruction in a branch-delay slot
@@ -1218,7 +1225,7 @@ __asm__ __volatile__ (
  * IMPORTANT: Functions containing inline ASM should have attribute 'noinline'.
  *            Crashes at callsites can occur otherwise, at least with GCC 4.xx.
  */
-__attribute__((noinline)) static void recExecute_direct_return_mmap()
+REC_DISPATCH_ATTR static void recExecute_direct_return_mmap()
 {
 __asm__ __volatile__ (
 // NOTE: <BD> indicates an instruction in a branch-delay slot
@@ -1438,7 +1445,7 @@ __asm__ __volatile__ (
  * IMPORTANT: Functions containing inline ASM should have attribute 'noinline'.
  *            Crashes at callsites can occur otherwise, at least with GCC 4.xx.
  */
-__attribute__((noinline)) static void recExecuteBlock(unsigned target_pc)
+REC_DISPATCH_ATTR static void recExecuteBlock(unsigned target_pc)
 {
 	// Set block_ret_addr to 0, so generated code uses indirect returns
 	block_ret_addr = block_fast_ret_addr = 0;
