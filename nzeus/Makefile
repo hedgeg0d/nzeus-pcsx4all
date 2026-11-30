@@ -65,7 +65,7 @@ SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxev
  recompiler/mips/recompiler recompiler/mips/mem_mapping recompiler/mips/mips_codegen recompiler/mips/mips_disasm
 CXXSRCS := gpu/gpu_unai/gpulib_if
 OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
-        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_modern.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
+        $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_modern.o $(OUT)/obj/btcopy.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
 
 # PROF=1: the sampling profiler (prof.c) built in; the program is static, so
 # LD_PRELOAD cannot add it
@@ -106,6 +106,10 @@ $(OUT)/obj/font8.o: $(GUI)/font8.c $(GUI)/font8.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 $(OUT)/obj/hw_modern.o: $(GUI)/hw_modern.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
+# the copy of the sound for Bluetooth headphones (nzeus-deck's hw_modern.c calls it)
+$(OUT)/obj/btcopy.o: $(GUI)/btcopy.c $(GUI)/btcopy.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 $(OUT)/obj/hw_ge.o: $(GUI)/hw_ge.c $(GUI)/hw_ge.h
