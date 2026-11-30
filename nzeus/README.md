@@ -55,8 +55,9 @@ Debian's mipsel C library lacks the `.note.GNU-stack` marker, so lld links with
 
 ## The PGO profile
 
-`pgo/nzeus-ps1.profdata` records which code runs how often while games are
-played; the compiler lays out and inlines the program by it. To take a new
+`pgo/nzeus-ps1.profdata.gz` contains the profile recording how often code
+runs while games are played. The compiler uses it to lay out and inline the
+program. To take a new
 one (after changes to the emulator, or with other games):
 
 1. `nzeus/profrt.sh` once: builds compiler-rt's profile runtime for mipsel

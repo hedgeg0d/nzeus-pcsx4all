@@ -10,6 +10,7 @@
 # nzeus-emulators tree in NZEUS_EMULATORS (the screen, sound, GE and menu code
 # shared with the other players lives in its common/).
 HERE := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))
+.DEFAULT_GOAL := all
 SYSROOT ?= $(HOME)/.cache/nzeus-research/sysroot-bookworm-mipsel
 NZEUS_EMULATORS ?= $(HOME)/Projects/nzeus-emulators
 TOOLCHAIN ?= clang
@@ -24,7 +25,7 @@ S := $(abspath $(HERE)../src)
 
 # PGO: the profile in pgo/ (taken with `make pgo-gen` on the console)
 PGO ?= $(if $(filter gcc,$(TOOLCHAIN)),0,1)
-PROFILE ?= $(HERE)pgo/nzeus-ps1.profdata
+PROFILE ?= $(OUT)/nzeus-ps1.profdata
 # compiler-rt's profile runtime for mipsel (nzeus/profrt.sh builds it), for pgo-gen only
 PROFRT ?= $(HOME)/.cache/nzeus-research/compiler-rt-src/build-mipsel/libclang_rt.profile-mipsel.a
 
@@ -92,6 +93,11 @@ CXXSRCS := gpu/gpu_unai/gpulib_if
 OBJS := $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(CXXSRCS)))) $(addprefix $(OUT)/obj/,$(addsuffix .o,$(subst /,_,$(SRCS)))) \
         $(OUT)/obj/host_asm.o $(OUT)/obj/sdlshim.o $(OUT)/obj/gpurec.o $(OUT)/obj/hw_sound.o $(OUT)/obj/btcopy.o $(OUT)/obj/hw_ge.o $(OUT)/obj/gameui.o $(OUT)/obj/gamefont.o $(OUT)/obj/font8.o
 
+$(OUT)/nzeus-ps1.profdata: $(HERE)pgo/nzeus-ps1.profdata.gz
+	@mkdir -p $(dir $@)
+	gzip -dc $< > $@.tmp
+	mv $@.tmp $@
+
 # PROF=1: the sampling profiler (prof.c) built in; the program is static, so
 # LD_PRELOAD cannot add it
 ifeq ($(PROF),1)
@@ -156,6 +162,10 @@ $(OUT)/obj/gpubench.o: $(HERE)gpubench.c
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
 
+ifeq ($(PGO),1)
+$(OBJS) $(OUT)/obj/gpubench.o: $(PROFILE)
+endif
+
 # A build that counts how often each piece of code runs: play with it on the
 # console (LLVM_PROFILE_FILE=/somewhere/%p.profraw), then pgo-merge the files.
 pgo-gen:
@@ -164,6 +174,7 @@ pgo-gen:
 		"EXTRA_LDFLAGS=-Wl,-u,__llvm_profile_runtime -Wl,--whole-archive $(PROFRT) -Wl,--no-whole-archive"
 
 pgo-merge:
+	@mkdir -p $(dir $(PROFILE))
 	llvm-profdata merge -o $(PROFILE) $(RAW)
 
 clean:
