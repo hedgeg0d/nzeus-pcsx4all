@@ -22,6 +22,7 @@ endif
 GCCDIR := $(SYSROOT)/usr/lib/gcc/mipsel-linux-gnu/12
 GUI := $(NZEUS_EMULATORS)/common
 S := $(abspath $(HERE)../src)
+SDL_SHIM ?= $(HERE)sdlshim/sdlshim.c
 
 # PGO: the profile in pgo/ (taken with `make pgo-gen` on the console)
 PGO ?= $(if $(filter gcc,$(TOOLCHAIN)),0,1)
@@ -108,6 +109,7 @@ endif
 #  run time with NZ_AVP=rows-of-12 and NZ_AVP_IMG=scpu-gpu.img, built by avp/build-scpu.sh)
 ifeq ($(NZ_AVP),1)
 OBJS += $(OUT)/obj/nz_avp_host.o
+CFLAGS += -DNZ_AVP_SPLIT -DNZ_ROW_SPLIT -I$(HERE)avp $(if $(NZ_AVP_DEBUG),-DNZ_AVP_DEBUG)
 endif
 
 all: $(OUT)/nzeus-ps1
@@ -130,7 +132,7 @@ $(OUT)/obj/gpu_gpu_unai_gpulib_if.o: $(S)/gpu/gpu_unai/gpulib_if.cpp
 $(OUT)/obj/host_asm.o: $(S)/recompiler/mips/host_asm.S
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -x assembler-with-cpp -c $< -o $@
-$(OUT)/obj/sdlshim.o: $(HERE)sdlshim/sdlshim.c $(GUI)/hw_ge.h $(GUI)/gameui.h $(GUI)/select_hold.h
+$(OUT)/obj/sdlshim.o: $(SDL_SHIM) $(GUI)/hw_ge.h $(GUI)/gameui.h $(GUI)/select_hold.h
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -I$(GUI) -c $< -o $@
 $(OUT)/obj/gpurec.o: $(HERE)gpurec.c
@@ -163,7 +165,6 @@ GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o
 # NZ_AVP=1: gpubench that can split the drawing with the AVP (SCPU).
 #  The SCPU image is built by avp/build-scpu.sh.
 ifeq ($(NZ_AVP),1)
-CFLAGS += -DNZ_AVP_SPLIT -DNZ_ROW_SPLIT -I$(HERE)avp $(if $(NZ_AVP_DEBUG),-DNZ_AVP_DEBUG)
 GPUBENCH_OBJS += $(OUT)/obj/nz_avp_host.o
 $(OUT)/obj/nz_avp_host.o: $(HERE)avp/nz_avp_host.c $(HERE)avp/nz_avp.h
 	@mkdir -p $(OUT)/obj
@@ -176,6 +177,17 @@ $(OUT)/gpubench: $(GPUBENCH_OBJS)
 $(OUT)/obj/gpubench.o: $(HERE)gpubench.c
 	@mkdir -p $(OUT)/obj
 	$(CC) $(CFLAGS) -c $< -o $@
+
+# Headless stream tests: reference vs NZ_AVP_SIM=N NZ_AVP_SIM_DELAY=3 under qemu-mipsel.
+ifeq ($(NZ_AVP),1)
+avp-test: $(OUT)/avp-test
+$(OUT)/avp-test: $(filter-out $(OUT)/obj/gpubench.o,$(GPUBENCH_OBJS)) $(OUT)/obj/avp-test.o
+	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $^ -lm -lpthread -o $@
+	python3 $(HERE)fix-gnu-stack.py $@
+$(OUT)/obj/avp-test.o: $(HERE)avp/test-deferred.c $(HERE)gpubench.c
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -UNDEBUG -c $< -o $@
+endif
 
 ifeq ($(PGO),1)
 $(OBJS) $(OUT)/obj/gpubench.o: $(PROFILE)

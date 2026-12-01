@@ -413,6 +413,15 @@ static int do_vram_io(uint32_t *data, int count, int is_read)
   int w = gpu.dma.w, h = gpu.dma.h;
   int o = gpu.dma.offset;
   int l;
+#ifdef NZ_AVP_SPLIT
+  int deferred = !is_read && renderer_deferred_active();
+  if (deferred) {
+    int pixels = w * h - o;
+    if (pixels > count * 2) pixels = count * 2;
+    renderer_deferred_upload(sdata, pixels, x, y, w, o);
+  }
+  if (is_read) renderer_deferred_read();
+#endif
   count *= 2; // operate in 16bpp pixels
 
   if (gpu.dma.offset)
@@ -421,7 +430,10 @@ static int do_vram_io(uint32_t *data, int count, int is_read)
     if (count < l)
       l = count;
 
-    do_vram_line(x + o, y, sdata, l, is_read);
+#ifdef NZ_AVP_SPLIT
+    if (!deferred)
+#endif
+      do_vram_line(x + o, y, sdata, l, is_read);
 
     if (o + l < w)
       o += l;
@@ -438,7 +450,10 @@ static int do_vram_io(uint32_t *data, int count, int is_read)
   for (; h > 0 && count >= w; sdata += w, count -= w, y++, h--)
   {
     y &= 511;
-    do_vram_line(x, y, sdata, w, is_read);
+#ifdef NZ_AVP_SPLIT
+    if (!deferred)
+#endif
+      do_vram_line(x, y, sdata, w, is_read);
   }
 
   if (h > 0)
@@ -446,7 +461,10 @@ static int do_vram_io(uint32_t *data, int count, int is_read)
     if (count > 0)
     {
       y &= 511;
-      do_vram_line(x, y, sdata, count, is_read);
+#ifdef NZ_AVP_SPLIT
+      if (!deferred)
+#endif
+        do_vram_line(x, y, sdata, count, is_read);
       o = count;
       count = 0;
     }
@@ -476,6 +494,9 @@ static void start_vram_transfer(uint32_t pos_word, uint32_t size_word, int is_re
   renderer_flush_queues();
   if (is_read)
   {
+#ifdef NZ_AVP_SPLIT
+    renderer_deferred_read();
+#endif
     gpu.status.img = 1;
     // XXX: wrong for width 1
     memcpy(&gpu.gp0, VRAM_MEM_XY(gpu.dma.x, gpu.dma.y), 4);
@@ -491,6 +512,9 @@ static void finish_vram_transfer(int is_read)
   if (is_read)
     gpu.status.img = 0;
   else
+#ifdef NZ_AVP_SPLIT
+    if (!renderer_deferred_active())
+#endif
     renderer_update_caches(gpu.dma_start.x, gpu.dma_start.y,
                            gpu.dma_start.w, gpu.dma_start.h);
 }
@@ -629,6 +653,9 @@ static void flush_cmd_buffer(void)
 void GPU_writeDataMem(uint32_t *mem, int count)
 {
   int left;
+#ifdef NZ_AVP_SPLIT
+  renderer_deferred_pump();
+#endif
 
   log_io("gpu_dma_write %p %d\n", mem, count);
 
@@ -653,6 +680,9 @@ long GPU_dmaChain(uint32_t *rambase, uint32_t start_addr)
   uint32_t addr, *list, ld_addr = 0;
   int len, left, count;
   long cpu_cycles = 0;
+#ifdef NZ_AVP_SPLIT
+  renderer_deferred_pump();
+#endif
 
   preload(rambase + (start_addr & 0x1fffff) / 4);
 
@@ -759,12 +789,18 @@ uint32_t GPU_readStatus(void)
 long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
 {
   int i;
+#ifdef NZ_AVP_SPLIT
+  renderer_deferred_read();
+#endif
 
   switch (type)
   {
     case 1: // save
       if (gpu.cmd_len > 0)
         flush_cmd_buffer();
+#ifdef NZ_AVP_SPLIT
+      renderer_deferred_read();
+#endif
       for (i = 0; i < 512; i++)  // (saved as on the PS1: 1024 pixels a row)
         memcpy(freeze->psxVRam + i * 2048, gpu.vram + i * NZ_VRAM_STRIDE, 2048);
       memcpy(freeze->ulControl, gpu.regs, sizeof(gpu.regs));
@@ -791,46 +827,96 @@ long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
   return 1;
 }
 
+#ifdef NZ_AVP_SPLIT
+struct nz_frame_state {
+  unsigned screen[sizeof(gpu.screen) / sizeof(unsigned)];
+  uint32_t status;
+  int blank;
+};
+
+static void nz_show_frame(void *data)
+{
+  const struct nz_frame_state *frame = data;
+  struct nz_frame_state saved;
+  memcpy(saved.screen, &gpu.screen, sizeof gpu.screen);
+  saved.status = gpu.status.reg;
+  memcpy(&gpu.screen, frame->screen, sizeof gpu.screen);
+  gpu.status.reg = frame->status;
+  if (frame->blank == 1) vout_blank();
+  else if (frame->blank == 0) vout_update();
+  memcpy(&gpu.screen, saved.screen, sizeof gpu.screen);
+  gpu.status.reg = saved.status;
+}
+
+static void nz_queue_frame(int blank)
+{
+  struct nz_frame_state frame;
+  memcpy(frame.screen, &gpu.screen, sizeof gpu.screen);
+  frame.status = gpu.status.reg;
+  frame.blank = blank;
+  renderer_deferred_frame(nz_show_frame, &frame, sizeof frame);
+}
+#endif
+
 void GPU_updateLace(void)
 {
+#ifdef NZ_AVP_SPLIT
+  renderer_deferred_pump();
+#endif
   if (unlikely(nz_gpu_rec != NULL))
     nz_gpu_rec(3, NULL, 0);
   if (gpu.cmd_len > 0)
     flush_cmd_buffer();
-#ifdef NZ_AVP_SPLIT
-  { extern int nz_avp_frame_barrier; nz_avp_frame_barrier = 1;
-    renderer_flush_queues();
-    nz_avp_frame_barrier = 0; }
-#else
   renderer_flush_queues();
-#endif
 
   if (gpu.status.blanking)
   {
     if (!gpu.state.blanked)
     {
-      vout_blank();
+#ifdef NZ_AVP_SPLIT
+      if (renderer_deferred_active()) nz_queue_frame(1);
+      else
+#endif
+        vout_blank();
       gpu.state.blanked = 1;
       gpu.state.fb_dirty = 1;
     }
+#ifdef NZ_AVP_SPLIT
+    else if (renderer_deferred_active())
+      nz_queue_frame(2); // no presentation, but still enforce the one-frame lead bound
+#endif
     return;
   }
 
   if (!gpu.state.fb_dirty)
+  {
+#ifdef NZ_AVP_SPLIT
+    if (renderer_deferred_active()) nz_queue_frame(2);
+#endif
     return;
+  }
 
   if (gpu.frameskip.set)
   {
     if (!gpu.frameskip.frame_ready)
     {
       if (*gpu.state.frame_count - gpu.frameskip.last_flip_frame < 9)
+      {
+#ifdef NZ_AVP_SPLIT
+        if (renderer_deferred_active()) nz_queue_frame(2);
+#endif
         return;
+      }
       gpu.frameskip.active = 0;
     }
     gpu.frameskip.frame_ready = 0;
   }
 
-  vout_update();
+#ifdef NZ_AVP_SPLIT
+  if (renderer_deferred_active()) nz_queue_frame(0);
+  else
+#endif
+    vout_update();
   gpu.state.fb_dirty = 0;
   gpu.state.blanked = 0;
 }
@@ -866,6 +952,9 @@ void GPU_requestScreenRedraw()
 
 void GPU_getScreenInfo(GPUScreenInfo_t *sinfo)
 {
+#ifdef NZ_AVP_SPLIT
+  renderer_deferred_read();
+#endif
   sinfo->vram    = (uint8_t*)gpu.vram;
   sinfo->x       = (uint16_t)gpu.screen.x;
   sinfo->y       = (uint16_t)gpu.screen.y;

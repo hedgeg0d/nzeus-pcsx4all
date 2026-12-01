@@ -159,6 +159,10 @@ static void on_fatal(int sig)
 		finish_gcc_training = 1;
 		return;
 	}
+#ifdef NZ_AVP_SPLIT
+	extern void nz_avp_emergency_stop(void);
+	nz_avp_emergency_stop();
+#endif
 	close_screen();
 	if (__llvm_profile_write_file && (sig == SIGTERM || sig == SIGINT || sig == SIGHUP)) __llvm_profile_write_file();
 	if (sig == SIGTERM || sig == SIGINT || sig == SIGHUP) _exit(0);
@@ -619,6 +623,11 @@ void SDL_Quit(void)
 	static int done;
 	if (done) return;
 	done = 1;
+#ifdef NZ_AVP_SPLIT
+	/* Deferred frame callbacks still need the screen and GE mappings. */
+	extern void renderer_deferred_drain(void);
+	renderer_deferred_drain();
+#endif
 	SDL_CloseAudio();
 	close_screen();
 }

@@ -138,6 +138,13 @@ static u8* gpuPixelSpanFn(u8* pDst, uintptr_t data, ptrdiff_t incr, size_t len)
 
   do
   {
+#ifdef NZ_ROW_SPLIT
+    // Lines can advance vertically inside a span. Skip before even reading another core's
+    // pixel, but retain the common pointer/color increments (including Gouraud interpolation).
+    if (nz_row_skip &&
+        NZ_SKIP_ROW(((u16*)pDst - gpu_unai.vram) / FRAME_STRIDE, 0))
+      goto endpixel;
+#endif
     if (!CF_GOURAUD)
     {
       // NO GOURAUD
