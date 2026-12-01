@@ -44,7 +44,7 @@ struct nz_avp_ctl {		/* uncached on both sides */
 	uint32_t batches;	/* SCPU: batches processed */
 	uint32_t invals;	/* SCPU: full data cache drops */
 	uint32_t state;		/* SCPU: 1 ready, 2 parked: no heartbeat, 3 parked: host loss, 4 bad ring */
-	uint32_t pad[1];
+	uint32_t busy_hi;	/* SCPU: high word of busy (32 bits wrap after ~10.7 s) */
 	uint32_t trace_target;	/* debugging: trace the Nth Gouraud-textured poly into ctl + 0x800 */
 	uint32_t trace_n;
 	uint8_t config[16];	/* gpu_unai_config_ext */

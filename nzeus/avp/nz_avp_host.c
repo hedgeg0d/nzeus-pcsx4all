@@ -185,7 +185,7 @@ void nz_avp_shutdown(void)
 	nz_avp_wait_idle();
 	fprintf(stderr, "nz_avp: SCPU busy %.1f ms over %u batches (%u words), %u cache drops; "
 		"MCPU waited %.1f ms in %lu waits, %lu barrier writebacks\n",
-		ctl->busy / 399.6e3, ctl->batches, ctl->words, ctl->invals, wait_s * 1e3, waits, barriers);
+		((uint64_t)ctl->busy_hi << 32 | ctl->busy) / 399.6e3, ctl->batches, ctl->words, ctl->invals, wait_s * 1e3, waits, barriers);
 	ctl->cmd = NZ_AVP_STOP;
 	usleep(2000);
 	stop_scpu();
@@ -215,7 +215,7 @@ void nz_avp_print_stats(void)
 {
 	if (!on) return;
 	fprintf(stderr, "nz_avp: SCPU busy %.1f ms, %u batches, %u words; MCPU waited %.1f ms (%lu)\n",
-		ctl->busy / 399.6e3, ctl->batches, ctl->words, wait_s * 1e3, waits);
+		((uint64_t)ctl->busy_hi << 32 | ctl->busy) / 399.6e3, ctl->batches, ctl->words, wait_s * 1e3, waits);
 }
 
 /* A physically contiguous, 64 KiB aligned run of REGION bytes among locked anonymous pages.

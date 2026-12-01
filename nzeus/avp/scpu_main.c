@@ -75,11 +75,6 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 	nz_row_skip = row_skip;
 	nz_trace_target = c->trace_target;
 	nz_trace_buf = (unsigned int *)((uintptr_t)c + 0x800);
-	{	/* debugging: the config as this side sees it */
-		uint32_t w = 0;
-		memcpy(&w, &gpu_unai_config_ext, sizeof gpu_unai_config_ext < 4 ? sizeof gpu_unai_config_ext : 4);
-		c->pad[0] = w | (uint32_t)sizeof gpu_unai_config_ext << 24;
-	}
 
 	uint32_t *ring = (uint32_t *)c->ring, rw = c->ring_words, limit = c->idle_limit;
 	uint32_t gen = 0, tail = 0, epoch = c->epoch, last = count(), dirty = 0, beat = c->beat;
@@ -167,7 +162,9 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 		uint32_t t0 = count();
 		int last_cmd;
 		do_cmd_list(ring + tail, idx - tail, &last_cmd);
-		c->busy += count() - t0;
+		uint32_t b = c->busy, d = count() - t0;
+		c->busy = b + d;
+		if (b + d < b) c->busy_hi++;
 		c->words += idx - tail;
 		c->batches++;
 		c->trace_n = nz_trace_n;
