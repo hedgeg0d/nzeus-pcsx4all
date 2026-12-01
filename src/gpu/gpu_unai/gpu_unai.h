@@ -280,6 +280,10 @@ struct gpu_unai_t
 //  is not 0; with nz_ilace_fill_skip, fills leave them out too (so those lines keep
 //  the picture drawn the frame before). Set by the front end.
 extern "C" int nz_ilace_parity, nz_ilace_fill_skip;
+// NZEUS: rows this core leaves to the other one when the drawing is split between the main
+//  core and the AVP (SCPU): nz_row_skip[y & 511] != 0 means skip. NULL = draw every row.
+extern "C" unsigned char *nz_row_skip;
+#define NZ_SKIP_ROW(y, li) ((((y) ^ nz_ilace_parity) & (li)) || (nz_row_skip && nz_row_skip[(y) & 511]))
 
 static gpu_unai_t gpu_unai;
 

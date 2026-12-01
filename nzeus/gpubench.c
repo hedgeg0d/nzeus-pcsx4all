@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <linux/perf_event.h>
 
@@ -34,7 +35,26 @@ void vout_blank(void) {}
 void vout_set_config(const struct gpulib_config_t *config) { (void)config; }
 void update_window_size(int w, int h) { (void)w; (void)h; }
 void pl_clear_borders(void) {}
+#ifdef NZ_AVP_SPLIT
+/* NZ_AVP=N: the AVP (SCPU) draws N of every 12 rows; NZ_AVP_IMG = its image (scpu-gpu.img) */
+void *nz_avp_setup(const char *image, int share, size_t front, size_t size);
+void nz_avp_wait_idle(void);
+void nz_avp_sync_for_read(void);
+void nz_avp_check(const char *when);
+void *nz_gpu_vram(size_t front, size_t back)
+{
+	const char *n = getenv("NZ_AVP");
+	if (!n || atoi(n) <= 0) return NULL;
+	void *v = nz_avp_setup(getenv("NZ_AVP_IMG") ? getenv("NZ_AVP_IMG") : "scpu-gpu.img", atoi(n), front, back);
+	if (!v) exit(4);
+	return v;
+}
+#else
 void *nz_gpu_vram(size_t front, size_t back) { (void)front; (void)back; return NULL; }
+#define nz_avp_wait_idle() do {} while (0)
+#define nz_avp_sync_for_read() do {} while (0)
+#define nz_avp_check(w) do {} while (0)
+#endif
 
 PcsxConfig Config;
 struct pl_data_t pl_data;
@@ -118,6 +138,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	rounds = argc > 2 ? atoi(argv[2]) : 5;
+	unsigned max_frames = getenv("NZ_FRAMES") ? atoi(getenv("NZ_FRAMES")) : 0;	/* debugging */
+	unsigned long max_recs = getenv("NZ_RECS") ? atol(getenv("NZ_RECS")) : 0, recs = 0;	/* debugging */
 	f = fopen(argv[1], "rb");
 	if (!f || fread(head, sizeof head, 1, f) != 1 || head[0] != 0x52475a4e || head[1] != 1 ||
 	    head[2] != sizeof gpu_unai_config_ext) {
@@ -144,16 +166,24 @@ int main(int argc, char **argv)
 		return 3;
 	}
 
+	if (getenv("NZ_GUARD")) {	/* debugging: does anything touch VRAM past row 511? */
+		uintptr_t a = ((uintptr_t)(gpu.vram + 512 * NZ_VRAM_STRIDE) + 4095) & ~(uintptr_t)4095;
+		if (mprotect((void *)a, atoi(getenv("NZ_GUARD")) << 12, PROT_NONE)) perror("mprotect");
+		fprintf(stderr, "guard: %d pages from %p (vram %p)\n", atoi(getenv("NZ_GUARD")), (void *)a, (void *)gpu.vram);
+	}
 	if (getenv("NZ_PERF"))
 		perf_open();
 	for (r = 0; r < rounds; r++) {
 		long long t0, t;
 
+		nz_avp_wait_idle();
 		GPU_freeze(0, &state);
+		if (getenv("NZ_AVP_CHECK")) nz_avp_check("after load");
 		frames = 0;
 		t0 = now_ns();
 		perf_switch(1);
 		for (i = 0; i < words; i += 1 + n) {
+			if (max_recs && recs++ >= max_recs) break;
 			h = rec[i];
 			n = h >> 8;
 			switch (h & 0xff) {
@@ -164,12 +194,14 @@ int main(int argc, char **argv)
 				GPU_writeStatus(rec[i + 1]);
 				break;
 			case 3:
+				if (max_frames && frames >= max_frames) { i = words; continue; }
 				frames++;
 				frame_counter++;
 				GPU_updateLace();
 				break;
 			}
 		}
+		nz_avp_wait_idle();	/* the round ends when both cores are done */
 		perf_switch(0);
 		t = now_ns() - t0;
 		sum += t;
@@ -177,9 +209,16 @@ int main(int argc, char **argv)
 			best = t;
 	}
 
+	if (getenv("NZ_AVP_CHECK")) nz_avp_check("at the end");
+	nz_avp_sync_for_read();
 	hash = 2166136261u;
 	for (i = 0; i < 1024 * 512; i++)	/* (as the PS1 lays it out, whatever the row stride) */
 		hash = (hash ^ gpu.vram[i / 1024 * NZ_VRAM_STRIDE + i % 1024]) * 16777619u;
+	if (getenv("NZ_DUMP")) {	/* debugging: the VRAM as the PS1 lays it out */
+		FILE *d = fopen(getenv("NZ_DUMP"), "wb");
+		for (i = 0; d && i < 512; i++) fwrite(gpu.vram + i * NZ_VRAM_STRIDE, 2, 1024, d);
+		if (d) fclose(d);
+	}
 	printf("%u frames x %u rounds: best %.2f ms per frame (%.1f ms), average %.2f ms per frame; vram hash %08x\n",
 	       frames, rounds, best / 1e6 / frames, best / 1e6, sum / 1e6 / rounds / frames, hash);
 	if (getenv("NZ_PERF"))

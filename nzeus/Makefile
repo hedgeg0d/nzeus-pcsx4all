@@ -154,6 +154,15 @@ $(OUT)/obj/gamefont.o: $(GUI)/gamefont.c $(GUI)/gamefont.h
 
 # gpubench: the GPU (gpulib + Unai) alone, playing back a gpurec recording
 GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o $(OUT)/obj/gpubench.o
+# NZ_AVP=1: gpubench that can split the drawing with the AVP (SCPU); needs VRAM_STRIDE=1024.
+#  The SCPU image is built by avp/build-scpu.sh.
+ifeq ($(NZ_AVP),1)
+CFLAGS += -DNZ_AVP_SPLIT -I$(HERE)avp
+GPUBENCH_OBJS += $(OUT)/obj/nz_avp_host.o
+$(OUT)/obj/nz_avp_host.o: $(HERE)avp/nz_avp_host.c $(HERE)avp/nz_avp.h
+	@mkdir -p $(OUT)/obj
+	$(CC) $(CFLAGS) -c $< -o $@
+endif
 gpubench: $(OUT)/gpubench
 $(OUT)/gpubench: $(GPUBENCH_OBJS)
 	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -o $@

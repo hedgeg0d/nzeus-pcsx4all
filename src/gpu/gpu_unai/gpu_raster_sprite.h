@@ -84,7 +84,7 @@ void gpuDrawS(PtrUnion packet, const PS gpuSpriteSpanDriver)
   for (; y0<y1; ++y0)
   {
     u8* pTxt = pTxt_base + ((v0 & v0_mask) * FRAME_BYTE_STRIDE);
-    if (!((y0 ^ nz_ilace_parity)&li) && (y0&pi)!=pif)
+    if (!NZ_SKIP_ROW(y0, li) && (y0&pi)!=pif)
       gpuSpriteSpanDriver(Pixel, x1, pTxt, u0);
     Pixel += FRAME_STRIDE;
     v0++;
@@ -253,7 +253,7 @@ void gpuDrawT(PtrUnion packet, const PT gpuTileSpanDriver)
 
   for (; y0<y1; ++y0)
   {
-    if (!((y0 ^ nz_ilace_parity)&li) && (y0&pi)!=pif)
+    if (!NZ_SKIP_ROW(y0, li) && (y0&pi)!=pif)
       gpuTileSpanDriver(Pixel,x1,Data);
     Pixel += FRAME_STRIDE;
   }

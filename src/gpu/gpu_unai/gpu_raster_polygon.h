@@ -381,7 +381,7 @@ void gpuDrawPolyF(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
       for (; loop1; --loop1, ya++, PixelBase += FRAME_STRIDE,
            x3 += dx3, x4 += dx4 )
       {
-        if ((ya ^ nz_ilace_parity)&li) continue;
+        if (NZ_SKIP_ROW(ya, li)) continue;
         if ((ya&pi)==pif) continue;
 
         xa = FixedCeilToInt(x3);
@@ -768,7 +768,7 @@ void gpuDrawPolyFT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
            x3 += dx3, x4 += dx4,
            u3 += du3, v3 += dv3 )
       {
-        if ((ya ^ nz_ilace_parity)&li) continue;
+        if (NZ_SKIP_ROW(ya, li)) continue;
         if ((ya&pi)==pif) continue;
 
         u32 u4, v4;
@@ -1198,7 +1198,7 @@ void gpuDrawPolyG(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_quad
            x3 += dx3, x4 += dx4,
            r3 += dr3, g3 += dg3, b3 += db3 )
       {
-        if ((ya ^ nz_ilace_parity)&li) continue;
+        if (NZ_SKIP_ROW(ya, li)) continue;
         if ((ya&pi)==pif) continue;
 
         u32 r4, g4, b4;
@@ -1694,7 +1694,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
            u3 += du3, v3 += dv3,
            r3 += dr3, g3 += dg3, b3 += db3 )
       {
-        if ((ya ^ nz_ilace_parity) & li) {
+        if (NZ_SKIP_ROW(ya, li)) {
           continue;
         }
         if ((ya & pi) == pif) {
