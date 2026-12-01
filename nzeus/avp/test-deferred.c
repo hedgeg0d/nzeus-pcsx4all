@@ -61,6 +61,10 @@ int main(int argc, char **argv)
 	send(begin, 4);
 	assert(gpu.dma.h == 2 && gpu.dma.offset == 2);
 	begin[3] = 0;
+	/* The normal vsync metadata query must not turn into an implicit VRAM drain. */
+	GPUScreenInfo_t info;
+	GPU_getScreenInfo(&info);
+	if (active) assert(gpu.vram[400 * NZ_VRAM_STRIDE + 20] == 0);
 	uint32_t rest[] = { 0x44443333, 0x66665555 };
 	send(rest, 2);
 	memset(rest, 0, sizeof rest);
@@ -136,6 +140,14 @@ int main(int argc, char **argv)
 	GPU_writeData(dot[1]);
 	GPU_freeze(1, &saved);
 	assert(((uint16_t *)saved.psxVRam)[500 * 1024 + 500] == 31);
+	/* Real screenshot capture, unlike the per-vsync metadata query, must drain pixels. */
+	uint32_t shot_dot[] = { 0x680000ff, (20u << 16) | 40 };
+	send(shot_dot, 2);
+	GPU_getScreenInfo(&pl_data.sinfo);
+	static uint16_t shot[160 * 120];
+	extern void pl_screenshot_160x120_rgb565(uint16_t *);
+	pl_screenshot_160x120_rgb565(shot);
+	assert(shot[10 * 160 + 25] == 0xf800);
 	uint32_t hash = 2166136261u;
 	for (unsigned y = 0; y < 512; y++)
 		for (unsigned x = 0; x < 1024; x++)

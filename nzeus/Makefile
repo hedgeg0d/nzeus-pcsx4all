@@ -181,7 +181,7 @@ $(OUT)/obj/gpubench.o: $(HERE)gpubench.c
 # Headless stream tests: reference vs NZ_AVP_SIM=N NZ_AVP_SIM_DELAY=3 under qemu-mipsel.
 ifeq ($(NZ_AVP),1)
 avp-test: $(OUT)/avp-test
-$(OUT)/avp-test: $(filter-out $(OUT)/obj/gpubench.o,$(GPUBENCH_OBJS)) $(OUT)/obj/avp-test.o
+$(OUT)/avp-test: $(filter-out $(OUT)/obj/gpubench.o,$(GPUBENCH_OBJS)) $(OUT)/obj/avp-test.o $(OUT)/obj/plugin_lib_pl_sshot.o
 	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $^ -lm -lpthread -o $@
 	python3 $(HERE)fix-gnu-stack.py $@
 $(OUT)/obj/avp-test.o: $(HERE)avp/test-deferred.c $(HERE)gpubench.c

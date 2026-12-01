@@ -952,9 +952,7 @@ void GPU_requestScreenRedraw()
 
 void GPU_getScreenInfo(GPUScreenInfo_t *sinfo)
 {
-#ifdef NZ_AVP_SPLIT
-  renderer_deferred_read();
-#endif
+  // Metadata query, also used every vsync. Consumers which dereference vram must sync.
   sinfo->vram    = (uint8_t*)gpu.vram;
   sinfo->x       = (uint16_t)gpu.screen.x;
   sinfo->y       = (uint16_t)gpu.screen.y;
