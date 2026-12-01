@@ -178,16 +178,18 @@ void nz_avp_print_stats(void)
 		ctl->busy / 399.6e3, ctl->batches, ctl->words, wait_s * 1e3, waits);
 }
 
-/* longest run of physically ascending pages, 64 KiB aligned start, >= REGION */
-static uint8_t *find_region(uint32_t REGION, uint32_t *phys_out)
+/* A physically contiguous, 64 KiB aligned run of REGION bytes among locked anonymous pages.
+ * Freshly compacted memory hands out ascending pages, so compact first; try a few pool sizes. */
+static uint8_t *find_region_once(uint32_t REGION, uint32_t *phys_out, size_t pool)
 {
-	const size_t pool = 48u << 20, n = pool / 4096;
+	const size_t n = pool / 4096;
 	uint8_t *a = mmap(0, pool, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE | MAP_LOCKED, -1, 0);
-	if (a == MAP_FAILED) { perror("nz_avp: mmap pool"); return NULL; }
+	if (a == MAP_FAILED) return NULL;
 	int pm = open("/proc/self/pagemap", O_RDONLY);
 	uint64_t *e = malloc(n * 8);
 	if (pm < 0 || !e || pread(pm, e, n * 8, ((uintptr_t)a / 4096) * 8) != (ssize_t)(n * 8)) {
-		perror("nz_avp: pagemap"); return NULL; }
+		if (pm >= 0) close(pm);
+		free(e); munmap(a, pool); return NULL; }
 	close(pm);
 	size_t need = REGION / 4096, found = n;
 	for (size_t i = 0; i + need <= n && found == n; i++) {
@@ -197,7 +199,7 @@ static uint8_t *find_region(uint32_t REGION, uint32_t *phys_out)
 		while (k < need && (e[i + k] >> 63) && (e[i + k] & ((1ull << 55) - 1)) == p0 + k) k++;
 		if (k == need) found = i;
 	}
-	if (found == n) { fprintf(stderr, "nz_avp: no %u KiB contiguous run\n", REGION >> 10); return NULL; }
+	if (found == n) { free(e); munmap(a, pool); return NULL; }
 	*phys_out = (uint32_t)(e[found] & ((1ull << 55) - 1)) * 4096u;
 	free(e);
 	/* give back what we do not use; keep the run locked and never touch it through this view */
@@ -206,6 +208,19 @@ static uint8_t *find_region(uint32_t REGION, uint32_t *phys_out)
 	if (run + REGION < a + pool) munmap(run + REGION, a + pool - (run + REGION));
 	cacheflush(run, REGION, BCACHE);
 	return run;
+}
+
+static uint8_t *find_region(uint32_t REGION, uint32_t *phys_out)
+{
+	static const size_t pools[] = { 16u << 20, 32u << 20, 48u << 20 };
+	for (unsigned t = 0; t < 3; t++) {
+		int fd = open("/proc/sys/vm/compact_memory", O_WRONLY);
+		if (fd >= 0) { if (write(fd, "1", 1) != 1) {} close(fd); }
+		uint8_t *r = find_region_once(REGION, phys_out, pools[t]);
+		if (r) return r;
+	}
+	fprintf(stderr, "nz_avp: no %u KiB contiguous run\n", REGION >> 10);
+	return NULL;
 }
 
 static void *map_phys(uint32_t phys, size_t size, int cached, void *at)

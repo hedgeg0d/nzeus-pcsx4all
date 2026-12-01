@@ -285,8 +285,16 @@ extern "C" int nz_ilace_parity, nz_ilace_fill_skip;
 extern "C" unsigned char *nz_row_skip;
 // NZEUS debugging: trace values of one chosen Gouraud-textured poly (nz_trace != NULL while on)
 extern "C" unsigned int *nz_trace, *nz_trace_buf, nz_trace_n, nz_gt_count, nz_trace_target;
+#ifdef NZ_AVP_DEBUG
 #define NZ_T(v) do { if (nz_trace) nz_trace[nz_trace_n++ & 511] = (unsigned int)(v); } while (0)
+#else
+#define NZ_T(v) do {} while (0)
+#endif
+#ifdef NZ_ROW_SPLIT	/* builds that can split rows with the AVP (both sides) */
 #define NZ_SKIP_ROW(y, li) ((((y) ^ nz_ilace_parity) & (li)) || (nz_row_skip && nz_row_skip[(y) & 511]))
+#else
+#define NZ_SKIP_ROW(y, li) (((y) ^ nz_ilace_parity) & (li))
+#endif
 
 static gpu_unai_t gpu_unai;
 

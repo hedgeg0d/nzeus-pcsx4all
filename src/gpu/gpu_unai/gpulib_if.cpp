@@ -273,11 +273,13 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       break;
     }
 
+#ifdef NZ_AVP_DEBUG
     if (cmd >= 0x34 && cmd <= 0x3f && (cmd & 0x34) == 0x34) {	// NZEUS debugging: Gouraud-textured
       nz_gt_count++;
       nz_trace = (nz_trace_target && nz_gt_count == nz_trace_target) ? nz_trace_buf : NULL;
     } else
       nz_trace = NULL;
+#endif
 #define PRIM cmd
     gpu_unai.PacketBuffer.U4[0] = list[0];
     for (i = 1; i <= len; i++)
@@ -289,7 +291,11 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
     switch (cmd)
     {
       case 0x02:
+#ifdef NZ_ROW_SPLIT
         if ((nz_ilace_fill_skip && gpu_unai.ilace_mask) || nz_row_skip) {
+#else
+        if (nz_ilace_fill_skip && gpu_unai.ilace_mask) {
+#endif
           // NZEUS: fill only the lines drawn this frame (and, split with the AVP, only
           //  this core's rows), one line at a time
           s32 y0 = packet.S2[3], h0 = packet.S2[5] & 0x3ff, y;

@@ -163,7 +163,7 @@ GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o
 # NZ_AVP=1: gpubench that can split the drawing with the AVP (SCPU).
 #  The SCPU image is built by avp/build-scpu.sh.
 ifeq ($(NZ_AVP),1)
-CFLAGS += -DNZ_AVP_SPLIT -I$(HERE)avp
+CFLAGS += -DNZ_AVP_SPLIT -DNZ_ROW_SPLIT -I$(HERE)avp $(if $(NZ_AVP_DEBUG),-DNZ_AVP_DEBUG)
 GPUBENCH_OBJS += $(OUT)/obj/nz_avp_host.o
 $(OUT)/obj/nz_avp_host.o: $(HERE)avp/nz_avp_host.c $(HERE)avp/nz_avp.h
 	@mkdir -p $(OUT)/obj
