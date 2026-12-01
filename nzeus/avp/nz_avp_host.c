@@ -1,19 +1,15 @@
 /* NZEUS: MCPU side of the drawing split with the AVP (SCPU). See nz_avp.h.
  *
- * nz_avp_setup(image, share) - finds 2 MiB of physically contiguous memory among locked pages,
- *   maps it, loads and relocates the SCPU image, starts the SCPU (PLL 799 MHz), and returns the
- *   VRAM pointer (front page + 1 MiB in shared memory, the rest of gpulib's area private).
+ * nz_avp_setup(image, share, front, size) - gpubench: VRAM, SCPU image, ctl and ring all in one
+ *   2 MiB physically contiguous region found among locked pages (stride 1024).
+ * nz_avp_setup_vram(image, share, vram, vram_phys) - the emulator: VRAM is the GE picture buffer
+ *   (1 MiB, physically contiguous, stride 1024); image, ctl and ring in a 1 MiB region.
  *   share = how many of every 12 rows the SCPU draws.
  * nz_avp_shutdown() - stops the SCPU (reset), restores its clock and the trampoline registers.
  *
- * Layout of the shared region (base B, 64 KiB aligned):
- *   B+0x000000  VRAM front page, B+0x001000 VRAM (1024 x 512 x 2, stride 1024)
- *   B+0x110000  SCPU image (code, data, bss, stack)
- *   B+0x1b0000  ctl block (uncached on both sides)
- *   B+0x1c0000  ring, 256 KiB
- * Safety: signals that would end the process are blocked while the SCPU may run; SIGSEGV and
- * friends stop the SCPU first; the SCPU parks itself when ctl->host changes or after
- * idle_limit without work, so it never writes into pages Linux took back. */
+ * Safety: fatal and terminating signals stop the SCPU first (then act as usual); a heartbeat
+ * thread bumps ctl->beat, and the SCPU parks itself in the MMIO loop when the beat stops for a
+ * second or ctl->host changes, so it never writes into pages Linux took back after a kill -9. */
 #define _GNU_SOURCE
 #include <fcntl.h>
 #include <signal.h>
@@ -27,13 +23,18 @@
 #include <unistd.h>
 #include "nz_avp.h"
 
-#define REGION		0x200000u
+#include <pthread.h>
+
+/* gpubench layout (2 MiB): VRAM front page + VRAM, image, ctl, ring */
 #define OFF_VRAM	0x001000u
-#define OFF_IMG		0x110000u
-#define IMG_MAX		(0x1b0000u - OFF_IMG)
-#define OFF_CTL		0x1b0000u
-#define OFF_RING	0x1c0000u
+static const struct layout { uint32_t region, img, ctl, ring; } L_BENCH = { 0x200000u, 0x110000u, 0x1b0000u, 0x1c0000u },
+	L_GAME = { 0x100000u, 0x000000u, 0x0a0000u, 0x0b0000u };	/* VRAM elsewhere (GE buffer) */
 #define RING_BYTES	0x40000u
+#ifndef NZ_VRAM_STRIDE
+#define NZ_VRAM_STRIDE 1024
+#endif
+#define VRAM_BYTES	(512u * NZ_VRAM_STRIDE * 2)	/* 1040: 1,064,960 */
+#define IMG_MAX		0xa0000u
 #define REGS_PHYS	0x18800000u
 #define R(off) (*(volatile uint32_t *)((volatile uint8_t *)regs + (off)))
 
@@ -42,7 +43,8 @@ static volatile uint32_t *regs;
 static volatile struct nz_avp_ctl *ctl;
 static uint32_t *ring;			/* cached view */
 static uint32_t ring_words, head_gen, head_idx;
-static uint8_t *vram_area;		/* cached view of the whole region start (VRAM front page) */
+static uint8_t *vram_va;		/* cached MCPU view of VRAM (VRAM_BYTES) */
+static uint32_t vram_phys;
 static uint32_t phys_base, orig280[4], r9c, r3b0;
 static double wait_s;
 static unsigned long waits, barriers;
@@ -101,7 +103,7 @@ void nz_avp_publish(const uint32_t *w, int n)
  * kernel walk the cache by index (a few microseconds), cheaper than walking the rows. */
 static void mcpu_dcache_flush(void)
 {
-	cacheflush(vram_area, OFF_VRAM + 0x100000, DCACHE);
+	cacheflush(vram_va, VRAM_BYTES, DCACHE);
 }
 
 /* Before the MCPU reads or writes rows that are not its own: the SCPU idle, and no stale or
@@ -154,8 +156,19 @@ void nz_avp_shutdown(void)
 static void fatal_signal(int sig)
 {
 	stop_scpu();
+	if (ctl) ctl->host = 0;
 	signal(sig, SIG_DFL);
 	raise(sig);
+}
+
+static void *heartbeat(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		ctl->beat++;
+		usleep(50000);
+	}
+	return NULL;
 }
 
 void nz_avp_print_stats(void)
@@ -166,7 +179,7 @@ void nz_avp_print_stats(void)
 }
 
 /* longest run of physically ascending pages, 64 KiB aligned start, >= REGION */
-static uint8_t *find_region(uint32_t *phys_out)
+static uint8_t *find_region(uint32_t REGION, uint32_t *phys_out)
 {
 	const size_t pool = 48u << 20, n = pool / 4096;
 	uint8_t *a = mmap(0, pool, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE | MAP_LOCKED, -1, 0);
@@ -184,7 +197,7 @@ static uint8_t *find_region(uint32_t *phys_out)
 		while (k < need && (e[i + k] >> 63) && (e[i + k] & ((1ull << 55) - 1)) == p0 + k) k++;
 		if (k == need) found = i;
 	}
-	if (found == n) { fprintf(stderr, "nz_avp: no 2 MiB contiguous run\n"); return NULL; }
+	if (found == n) { fprintf(stderr, "nz_avp: no %u KiB contiguous run\n", REGION >> 10); return NULL; }
 	*phys_out = (uint32_t)(e[found] & ((1ull << 55) - 1)) * 4096u;
 	free(e);
 	/* give back what we do not use; keep the run locked and never touch it through this view */
@@ -205,10 +218,9 @@ static void *map_phys(uint32_t phys, size_t size, int cached, void *at)
 	return p == MAP_FAILED ? NULL : p;
 }
 
-/* Returns the VRAM pointer for gpulib (front bytes before it, size after it), or NULL. */
-void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
+static void *avp_start(const char *image, int share, const struct layout *lay, uint8_t *vram_ext,
+		       uint32_t vram_phys_ext, size_t front, size_t size)
 {
-	if (front != OFF_VRAM) { fprintf(stderr, "nz_avp: front %zu unsupported\n", front); return NULL; }
 	FILE *f = fopen(image, "rb");
 	uint32_t hdr[5];
 	if (!f || fread(hdr, 4, 5, f) != 5 || hdr[0] != 0x49415a4e || hdr[2] > IMG_MAX) {
@@ -225,24 +237,32 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
 	for (int i = 0; i < 4; i++) orig280[i] = R(0x280 + 4 * i);
 	r9c = R(0x9c); r3b0 = R(0x3b0);
 
-	if (!find_region(&phys_base)) return NULL;
-	uint32_t k0 = 0x80000000u | phys_base;
-
-	/* virtual layout for gpulib: [front page + 1 MiB VRAM] shared (cached /dev/mem), rest private */
-	size_t total = front + size;
-	uint8_t *area = mmap(0, total + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (area == MAP_FAILED) return NULL;
-	uint8_t *at = (uint8_t *)(((uintptr_t)area + 0xffff) & ~(uintptr_t)0xffff);	/* same colour as B */
-	vram_area = map_phys(phys_base, OFF_VRAM + 0x100000, 1, at);
-	uint8_t *ring_c = map_phys(phys_base + OFF_RING, RING_BYTES, 1, NULL);
-	uint8_t *img_u = map_phys(phys_base + OFF_IMG, IMG_MAX, 0, NULL);
-	ctl = map_phys(phys_base + OFF_CTL, 4096, 0, NULL);
-	if (!vram_area || !ring_c || !img_u || !ctl) { fprintf(stderr, "nz_avp: map failed\n"); return NULL; }
+	if (!find_region(lay->region, &phys_base)) { regs = NULL; return NULL; }
+	uint32_t k0 = 0x80000000u | phys_base, vram_k0;
+	if (vram_ext) {
+		vram_va = vram_ext;
+		vram_k0 = 0x80000000u | vram_phys_ext;
+	} else {
+		/* gpulib's area: [front page + 1 MiB VRAM] shared (cached /dev/mem), the rest private */
+		uint8_t *area = mmap(0, front + size + 0x10000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (area == MAP_FAILED) return NULL;
+		uint8_t *at = (uint8_t *)(((uintptr_t)area + 0xffff) & ~(uintptr_t)0xffff);	/* colour of B */
+		uint8_t *v = map_phys(phys_base, OFF_VRAM + VRAM_BYTES, 1, at);
+		if (!v) return NULL;
+		vram_va = v + OFF_VRAM;
+		vram_k0 = k0 + OFF_VRAM;
+	}
+	vram_phys = vram_k0 & 0x1fffffffu;
+	if (!vram_ext && OFF_VRAM + VRAM_BYTES > lay->img) { fprintf(stderr, "nz_avp: VRAM overlaps the image\n"); return NULL; }
+	uint8_t *ring_c = map_phys(phys_base + lay->ring, RING_BYTES, 1, NULL);
+	uint8_t *img_u = map_phys(phys_base + lay->img, IMG_MAX, 0, NULL);
+	ctl = map_phys(phys_base + lay->ctl, 4096, 0, NULL);
+	if (!ring_c || !img_u || !ctl) { fprintf(stderr, "nz_avp: map failed\n"); return NULL; }
 	ring = (uint32_t *)ring_c;
 	ring_words = RING_BYTES / 4;
 
 	/* relocate and load the image (uncached) */
-	uint32_t base = k0 + OFF_IMG;
+	uint32_t base = k0 + lay->img, ctl_k1 = 0xa0000000u | (phys_base + lay->ctl);
 	for (uint32_t i = 0; i < hdr[3]; i++) {
 		uint32_t off = rel[i] & 0x0fffffff, t = rel[i] >> 28, w;
 		if (off + 4 > hdr[1] || off % 4 || t < 1 || t > 3) {
@@ -254,11 +274,12 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
 		else if (t == 3) w = (w & 0xffff0000u) | ((w + (base >> 16)) & 0xffffu);
 		memcpy(img + off, &w, 4);
 	}
+	((uint32_t *)img)[2] = ctl_k1;
 	for (uint32_t i = 0; i < hdr[2] / 4; i++) ((volatile uint32_t *)img_u)[i] = ((uint32_t *)img)[i];
-	((volatile uint32_t *)img_u)[2] = 0xa0000000u | (phys_base + OFF_CTL);
 	for (uint32_t i = 0; i < hdr[2] / 4; i++)
-		if (((volatile uint32_t *)img_u)[i] != (i == 2 ? (0xa0000000u | (phys_base + OFF_CTL)) : ((uint32_t *)img)[i])) {
+		if (((volatile uint32_t *)img_u)[i] != ((uint32_t *)img)[i]) {
 			fprintf(stderr, "nz_avp: image verify failed\n"); return NULL; }
+	free(img); free(rel);
 
 	/* ctl */
 	memset((void *)ctl, 0, 4096);
@@ -271,28 +292,32 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
 		ctl->row_skip[y] = !scpu;
 		mcpu_skip[y] = scpu;
 	}
-	ctl->vram = (getenv("NZ_AVP_UNCACHED") ? (k0 | 0x20000000u) : k0) + OFF_VRAM;	/* debugging: KSEG1 */
-	ctl->ring = k0 + OFF_RING;
+	ctl->vram = getenv("NZ_AVP_UNCACHED") ? (vram_k0 | 0x20000000u) : vram_k0;	/* debugging: KSEG1 */
+	ctl->ring = k0 + lay->ring;
 	ctl->ring_words = ring_words;
-	ctl->idle_limit = 3u * 399600000u;
+	ctl->idle_limit = 399600000u;		/* Count ticks (1 s) without a heartbeat: park */
 	ctl->host = NZ_AVP_HOST;
 	if (getenv("NZ_TRACE")) ctl->trace_target = atoi(getenv("NZ_TRACE"));
 	head_gen = head_idx = 0;
 
-	/* from here on the SCPU may run: no signal may end us without stopping it */
-	sigset_t s; sigemptyset(&s);
-	sigaddset(&s, SIGINT); sigaddset(&s, SIGTERM); sigaddset(&s, SIGHUP); sigaddset(&s, SIGQUIT);
-	sigaddset(&s, SIGPIPE); sigaddset(&s, SIGALRM);
-	sigprocmask(SIG_BLOCK, &s, NULL);
-	signal(SIGSEGV, fatal_signal); signal(SIGBUS, fatal_signal); signal(SIGILL, fatal_signal);
-	signal(SIGFPE, fatal_signal); signal(SIGABRT, fatal_signal);
+	/* from here on the SCPU may run */
+	static const int sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTERM, SIGINT, SIGHUP,
+				    SIGQUIT, SIGPIPE, SIGALRM, SIGUSR1, SIGUSR2 };
+	for (unsigned i = 0; i < sizeof sigs / sizeof *sigs; i++) {
+		struct sigaction old;
+		if (sigaction(sigs[i], NULL, &old) == 0 && old.sa_handler == SIG_DFL)
+			signal(sigs[i], fatal_signal);
+	}
 	atexit(nz_avp_shutdown);
+	pthread_t hb;
+	if (pthread_create(&hb, NULL, heartbeat, NULL)) { fprintf(stderr, "nz_avp: no heartbeat thread\n"); return NULL; }
+	pthread_detach(hb);
 
 	R(0x3b0) = 0x80000000u | (332u << 16) | (r3b0 & 0xffff);	/* 799.2 MHz */
 	__sync_synchronize(); usleep(5000);
 	R(0x9c) = (r9c & ~0x700u) | 0x700u | 0x80000u;
 	__sync_synchronize(); usleep(1000);
-	uint32_t E = 0xa0000000u | (phys_base + OFF_IMG) + hdr[4];
+	uint32_t E = 0xa0000000u | (phys_base + lay->img + hdr[4]);
 	R(0x280) = 0x3c080000u | (E >> 16);
 	R(0x284) = 0x35080000u | (E & 0xffff);
 	R(0x288) = 0x01000008u;
@@ -310,11 +335,25 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
 	}
 	on = 1;
 	nz_row_skip = mcpu_skip;
-	fprintf(stderr, "nz_avp: config MCPU %02x %02x %02x %02x, SCPU word %08x\n",
-		gpu_unai_config_ext[0], gpu_unai_config_ext[1], gpu_unai_config_ext[2], gpu_unai_config_ext[3], ctl->pad[0]);
-	fprintf(stderr, "nz_avp: region %08x, SCPU draws %d/12 rows, image %u bytes, %u relocations\n",
-		phys_base, share, hdr[2], hdr[3]);
-	return vram_area + OFF_VRAM;
+	fprintf(stderr, "nz_avp: region %08x, VRAM %08x, SCPU draws %d/12 rows, image %u bytes, %u relocations\n",
+		phys_base, vram_k0 & 0x1fffffff, share, hdr[2], hdr[3]);
+	return vram_va;
+}
+
+/* gpubench: returns the VRAM pointer for gpulib (front bytes before it, size after it), or NULL */
+void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
+{
+	if (front != OFF_VRAM) { fprintf(stderr, "nz_avp: front %zu unsupported\n", front); return NULL; }
+	return avp_start(image, share, &L_BENCH, NULL, 0, front, size);
+}
+
+uint32_t nz_avp_vram_phys(void) { return on ? vram_phys : 0; }
+
+/* the emulator: VRAM already in the GE picture buffer (cached view, physical address) */
+int nz_avp_setup_vram(const char *image, int share, void *vram, uint32_t vram_phys)
+{
+	if (!vram || !vram_phys || vram_phys % 4096) return -1;
+	return avp_start(image, share, &L_GAME, vram, vram_phys, 0, 0) ? 0 : -1;
 }
 
 /* MCPU reads of rows the SCPU drew (end of a benchmark): drop stale lines */
@@ -322,7 +361,7 @@ void nz_avp_sync_for_read(void)
 {
 	if (!on) return;
 	nz_avp_wait_idle();
-	cacheflush(vram_area, OFF_VRAM + 0x100000, DCACHE);
+	cacheflush(vram_va, VRAM_BYTES, DCACHE);
 }
 
 /* debugging: compare per-row VRAM sums as both cores see them */
@@ -334,7 +373,7 @@ void nz_avp_check(const char *when)
 	ctl->cmd = NZ_AVP_SUMS;
 	while (ctl->cmd == NZ_AVP_SUMS) ;
 	volatile uint32_t *sc = (volatile uint32_t *)((volatile uint8_t *)ctl + 0x800);
-	const uint16_t *v = (const uint16_t *)(vram_area + OFF_VRAM);
+	const uint16_t *v = (const uint16_t *)vram_va;
 	int bad = 0, first = -1;
 	for (unsigned y = 0; y < 512; y++) {
 		uint32_t sum = 0;

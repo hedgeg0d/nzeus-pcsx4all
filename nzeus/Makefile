@@ -104,6 +104,12 @@ ifeq ($(PROF),1)
 OBJS += $(OUT)/obj/prof.o
 endif
 
+# NZ_AVP=1: the emulator can split the drawing with the AVP (any VRAM_STRIDE; enabled at
+#  run time with NZ_AVP=rows-of-12 and NZ_AVP_IMG=scpu-gpu.img, built by avp/build-scpu.sh)
+ifeq ($(NZ_AVP),1)
+OBJS += $(OUT)/obj/nz_avp_host.o
+endif
+
 all: $(OUT)/nzeus-ps1
 
 # (the stack flag: see fix-gnu-stack.py)
@@ -154,7 +160,7 @@ $(OUT)/obj/gamefont.o: $(GUI)/gamefont.c $(GUI)/gamefont.h
 
 # gpubench: the GPU (gpulib + Unai) alone, playing back a gpurec recording
 GPUBENCH_OBJS := $(OUT)/obj/gpu_gpu_unai_gpulib_if.o $(OUT)/obj/gpu_gpulib_gpu.o $(OUT)/obj/gpubench.o
-# NZ_AVP=1: gpubench that can split the drawing with the AVP (SCPU); needs VRAM_STRIDE=1024.
+# NZ_AVP=1: gpubench that can split the drawing with the AVP (SCPU).
 #  The SCPU image is built by avp/build-scpu.sh.
 ifeq ($(NZ_AVP),1)
 CFLAGS += -DNZ_AVP_SPLIT -I$(HERE)avp
@@ -165,7 +171,7 @@ $(OUT)/obj/nz_avp_host.o: $(HERE)avp/nz_avp_host.c $(HERE)avp/nz_avp.h
 endif
 gpubench: $(OUT)/gpubench
 $(OUT)/gpubench: $(GPUBENCH_OBJS)
-	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -o $@
+	$(CXX) $(ARCH) -G0 -fno-pic -mno-abicalls $(OPT_LD) -static -Wl,-z,execstack -Wl,--gc-sections $(EXTRA_LDFLAGS) $^ -lm -lpthread -o $@
 	python3 $(HERE)fix-gnu-stack.py $@
 $(OUT)/obj/gpubench.o: $(HERE)gpubench.c
 	@mkdir -p $(OUT)/obj

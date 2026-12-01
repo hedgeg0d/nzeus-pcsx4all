@@ -384,6 +384,7 @@ static struct { int on; unsigned offs, w, h; } direct;
 #endif
 #define VS NZ_VRAM_STRIDE
 #define GE_BUF_BYTES 0x100000u
+static unsigned ge_buf_bytes = GE_BUF_BYTES;	/* the picture buffer the GE copies from */
 
 /* VRAM for gpulib: `size` bytes from its start, the first 1 MiB of them in
  * the GE's buffer and the rest (the last rows, with VS > 1024, and the room
@@ -393,6 +394,24 @@ void *nz_gpu_vram(size_t front, size_t size)
 	const char *env = getenv("NZ_GE_DIRECT");
 
 	if (getenv("NZ_SHIM_NOFB") || (env && !atoi(env))) return NULL;
+#if defined(NZ_AVP_SPLIT)
+	/* NZ_AVP=N: the AVP draws N of every 12 rows (nzeus/avp/). VRAM then lives in our own
+	 * physically contiguous memory (any row stride), and the GE copies the picture out of it. */
+	if (getenv("NZ_AVP") && atoi(getenv("NZ_AVP")) > 0) {
+		extern void *nz_avp_setup(const char *image, int share, size_t front, size_t size);
+		extern uint32_t nz_avp_vram_phys(void);
+		const char *img = getenv("NZ_AVP_IMG") ? getenv("NZ_AVP_IMG") : "scpu-gpu.img";
+		void *v = nz_avp_setup(img, atoi(getenv("NZ_AVP")), front, size);
+		if (v && !hw_ge_use_buffer(v, nz_avp_vram_phys(), 512 * VS * 2)) {
+			vram_ge = v;
+			ge_buf_bytes = 512 * VS * 2;
+			fprintf(stderr, "nzeus-ps1: VRAM shared with the AVP (%p, %zu bytes)\n", v, size);
+			return v;
+		}
+		fprintf(stderr, "nzeus-ps1: AVP drawing split not started\n");
+		if (v) exit(4);		/* the SCPU runs on that memory: do not go on without it */
+	}
+#endif
 	vram_ge = hw_ge_buffer(front, size > GE_BUF_BYTES ? size - GE_BUF_BYTES : 0);
 	fprintf(stderr, "nzeus-ps1: VRAM %s (%p, %zu bytes)\n", vram_ge ? "in the GE's buffer" : "in ordinary memory",
 		vram_ge, size);
@@ -413,7 +432,7 @@ int nz_vout_direct(unsigned offs, int w, int h_vres, int h_disp, int rgb24)
 	x = offs % VS;
 	y = offs / VS;
 	if (x + (unsigned)w > 1024 || y + h > 512) return 0;
-	if ((offs + (h - 1) * VS + (unsigned)w) * 2 > GE_BUF_BYTES) return 0;
+	if ((offs + (h - 1) * VS + (unsigned)w) * 2 > ge_buf_bytes) return 0;
 	direct.on = 1;
 	direct.offs = offs;
 	direct.w = (unsigned)w;

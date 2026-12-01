@@ -36,12 +36,13 @@ struct nz_avp_ctl {		/* uncached on both sides */
 	uint32_t vram;		/* KSEG0 address of gpu.vram */
 	uint32_t ring;		/* KSEG0 address of the ring */
 	uint32_t ring_words;
-	uint32_t idle_limit;	/* SCPU Count ticks without work before it parks itself */
+	uint32_t idle_limit;	/* SCPU Count ticks without a heartbeat before it parks itself */
+	uint32_t beat;		/* MCPU: heartbeat thread bumps it every 50 ms */
 	uint32_t busy;		/* SCPU: Count ticks spent drawing */
 	uint32_t words;		/* SCPU: words processed */
 	uint32_t batches;	/* SCPU: batches processed */
 	uint32_t invals;	/* SCPU: full data cache drops */
-	uint32_t state;		/* SCPU: 1 ready, 2 parked by idle limit, 3 parked by host loss */
+	uint32_t state;		/* SCPU: 1 ready, 2 parked: no heartbeat, 3 parked: host loss, 4 bad ring */
 	uint32_t pad[1];
 	uint32_t trace_target;	/* debugging: trace the Nth Gouraud-textured poly into ctl + 0x800 */
 	uint32_t trace_n;

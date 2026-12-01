@@ -82,7 +82,7 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 	}
 
 	uint32_t *ring = (uint32_t *)c->ring, rw = c->ring_words, limit = c->idle_limit;
-	uint32_t gen = 0, tail = 0, epoch = c->epoch, last = count(), dirty = 0;
+	uint32_t gen = 0, tail = 0, epoch = c->epoch, last = count(), dirty = 0, beat = c->beat;
 
 	c->tail = 0;
 	c->done = 0;
@@ -138,6 +138,11 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 				dirty = 0;
 				__asm__ volatile("sync" ::: "memory");
 				c->done = here;
+			}
+			uint32_t b = c->beat;	/* the MCPU process alive? (it might have been killed) */
+			if (b != beat) {
+				beat = b;
+				last = count();
 			}
 			if (count() - last > limit) {
 				c->state = 2;
