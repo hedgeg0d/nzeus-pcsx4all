@@ -623,11 +623,6 @@ void SDL_Quit(void)
 	static int done;
 	if (done) return;
 	done = 1;
-#ifdef NZ_AVP_SPLIT
-	/* Deferred frame callbacks still need the screen and GE mappings. */
-	extern void renderer_deferred_drain(void);
-	renderer_deferred_drain();
-#endif
 	SDL_CloseAudio();
 	close_screen();
 }

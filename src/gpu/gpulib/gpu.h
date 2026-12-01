@@ -150,19 +150,4 @@ int  vout_finish(void);
 void vout_update(void);
 void vout_blank(void);
 void vout_set_config(const struct gpulib_config_t *config);
-#ifdef NZ_AVP_SPLIT
-#ifdef __cplusplus
-extern "C" {
-#endif
-int renderer_deferred_active(void);
-void renderer_deferred_pump(void);
-void renderer_deferred_drain(void);
-void renderer_deferred_read(void);
-void renderer_deferred_upload(const uint16_t *data, int pixels,
-                             int x, int y, int w, int offset);
-void renderer_deferred_frame(void (*show)(void *), const void *data, unsigned bytes);
-#ifdef __cplusplus
-}
-#endif
-#endif
 #endif // GPULIB_GPU_H

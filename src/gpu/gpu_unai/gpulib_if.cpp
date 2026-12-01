@@ -27,9 +27,6 @@
 #include "gpu/gpulib/gpu.h"
 #include "port.h"
 #include "gpu_unai.h"
-#ifdef NZ_AVP_SPLIT
-#include "nz_avp.h"
-#endif
 
 #define GPU_INLINE static inline __attribute__((always_inline))
 
@@ -107,10 +104,6 @@ int renderer_init(void)
 
 void renderer_finish(void)
 {
-#ifdef NZ_AVP_SPLIT
-  renderer_deferred_drain();
-  if (nz_avp_on()) nz_avp_barrier_begin();
-#endif
 }
 
 void renderer_notify_res_change(void)
@@ -252,6 +245,7 @@ extern const unsigned char cmd_lengths[256];
 
 #ifdef NZ_AVP_SPLIT
 int do_cmd_list(unsigned int *list, int list_len, int *last_cmd);
+static int nz_one_cmd;	// stop after one command (the AVP split runs barrier commands alone)
 static int do_cmd_list_core(unsigned int *list, int list_len, int *last_cmd)
 #else
 int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
@@ -723,6 +717,9 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       }
       break;
     }
+#ifdef NZ_AVP_SPLIT
+    if (nz_one_cmd) { list += 1 + len; break; }
+#endif
   }
 
 breakloop:
@@ -742,8 +739,8 @@ void renderer_sync_ecmds(uint32_t *ecmds)
 #ifdef NZ_AVP_SPLIT
 // NZEUS: drawing split with the AVP (SCPU), see nzeus/avp/. Commands that only draw rows
 //  (polygons, rectangles, fills, settings) go to both cores and each draws its own rows.
-//  Lines also split per pixel. Deferred moves/uploads run on this core alone after the AVP
-//  reaches their fence; writeback + epoch then make their pixels visible to the AVP.
+//  Lines and VRAM moves (they read and write anywhere) run on this core alone, after the AVP
+//  is idle; then the rows they wrote are written back to memory and the AVP drops its cache.
 #include "nz_avp.h"
 
 // A VRAM move onto itself or with a zero size is dropped by gpuMoveImage. Tekken 3 sends one
@@ -758,23 +755,22 @@ static int nz_avp_noop_move(const u32 *p, int left)
 static int nz_avp_barrier_at(const u32 *p, int left)
 {
   u32 c = p[0] >> 24;
-  return c >= 0x80 && c < 0xa0 && !nz_avp_noop_move(p, left);
+  return ((c >= 0x40 && c < 0x60) || (c >= 0x80 && c < 0xa0)) && !nz_avp_noop_move(p, left);
 }
 
 static void nz_avp_written(int cmd, const u32 *p)
 {
-  if (cmd == 0x80) {	// supported move: destination rectangle
+  if (cmd >= 0x80 && cmd < 0xa0) {	// move: destination rectangle
     int y = (p[2] >> 16) & 0x1ff, h = ((((p[3] >> 16) & 0x1ff) - 1) & 0x1ff) + 1;
     nz_avp_rows_written(y, h);
   } else
-    nz_avp_rows_written(0, 512);	// unsupported aliases have no rectangle payload
+    nz_avp_rows_written(0, 512);	// lines: anywhere in the drawing area
 }
 
 // NZ_AVP_SIM=N (debugging, no AVP needed): this core also plays the AVP's part right after its
 //  own, with a separate copy of the renderer state and the AVP's rows. Same result as the split
 //  if the split logic is right; any difference then comes from the two cores running at once.
 static int nz_sim = -1;
-static unsigned nz_sim_delay;
 static gpu_unai_t nz_sim_state;
 static unsigned char nz_sim_skip[2][512];
 
@@ -784,8 +780,6 @@ static int nz_sim_on(void)
     const char *e = getenv("NZ_AVP_SIM");
     nz_sim = e && atoi(e) > 0 ? atoi(e) : 0;
     if (nz_sim) {
-      const char *delay = getenv("NZ_AVP_SIM_DELAY");
-      nz_sim_delay = delay ? atoi(delay) : 0;
       for (int y = 0; y < 512; y++) {
         int av = (y % 12) < nz_sim;
         nz_sim_skip[0][y] = av;		// main core skips the AVP's rows
@@ -817,7 +811,50 @@ static void nz_sim_run(unsigned int *p, int n)
   memcpy(gpu.ex_regs, ex, sizeof ex);
 }
 
-#include "gpu_deferred.h"
+int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
+{
+  int sim = nz_sim_on();
+  if (!nz_avp_on() && !sim)
+    return do_cmd_list_core(list, list_len, last_cmd);
+  unsigned int *p = list, *end = list + list_len;
+  int cmd = 0;
+  while (p < end) {
+    u32 c = *p >> 24;
+    if (nz_avp_barrier_at(p, end - p)) {
+      if (!sim) nz_avp_barrier_begin();
+      unsigned char *own = nz_row_skip;
+      nz_row_skip = NULL;
+      nz_one_cmd = 1;
+      int n = do_cmd_list_core(p, end - p, &cmd);
+      nz_one_cmd = 0;
+      nz_row_skip = own;
+      if (n == 0) break;		// incomplete
+      if (!sim) nz_avp_written(c, p);
+      p += n;
+      continue;
+    }
+    // a run of split commands up to the next barrier (or the end)
+    unsigned int *q = p;
+    while (q < end) {
+      u32 cq = *q >> 24;
+      if (nz_avp_barrier_at(q, end - q) || cq == 0xa0 || cq == 0xc0) break;
+      u32 len = cmd_lengths[cq];
+      if (q + 1 + len > end) break;
+      q += 1 + len;
+    }
+    if (q == p) {			// incomplete, or a transfer start: let the core say so
+      int n = do_cmd_list_core(p, end - p, &cmd);
+      p += n;
+      break;
+    }
+    if (!sim) nz_avp_publish(p, q - p);
+    int n = do_cmd_list_core(p, q - p, &cmd);
+    if (sim) nz_sim_run(p, q - p);
+    p += n;
+  }
+  *last_cmd = cmd;
+  return p - list;
+}
 #endif
 
 void renderer_update_caches(int x, int y, int w, int h)
@@ -830,7 +867,7 @@ void renderer_update_caches(int x, int y, int w, int h)
 void renderer_flush_queues(void)
 {
 #ifdef NZ_AVP_SPLIT
-  renderer_deferred_pump();
+  if (nz_avp_on()) nz_avp_barrier_begin();
 #endif
 }
 

@@ -69,8 +69,6 @@ static void writeback(const void *p, size_t bytes)
 
 void nz_avp_wait_idle(void)
 {
-	extern void renderer_deferred_drain(void);
-	renderer_deferred_drain();
 	if (!on) return;
 	uint32_t h = head_gen << 20 | head_idx;
 	if (ctl->done == h) return;
@@ -84,36 +82,6 @@ void nz_avp_wait_idle(void)
 	}
 	wait_s += now() - t0;
 	waits++;
-}
-
-/* Nonblocking producer for the deferred queue. Generation changes still require a drained
- * ring: the worker deliberately interprets a new generation as starting at word zero. */
-int nz_avp_poll_idle(void)
-{
-	if (!on) return 1;
-	uint32_t h = head_gen << 20 | head_idx;
-	ctl->want = h;
-	if (ctl->magic != NZ_AVP_MAGIC || ctl->state != 1) {
-		fprintf(stderr, "nz_avp: SCPU stopped (state %u)\n", ctl->state);
-		abort();
-	}
-	return ctl->done == h;
-}
-
-int nz_avp_try_publish(const uint32_t *w, int n)
-{
-	if (n <= 0) return 1;
-	if ((uint32_t)n > ring_words) { fprintf(stderr, "nz_avp: batch too big\n"); abort(); }
-	if (head_idx + n > ring_words) {
-		if (!nz_avp_poll_idle()) return 0;
-		head_gen = (head_gen + 1) & 0xfff;
-		head_idx = 0;
-	}
-	memcpy(ring + head_idx, w, n * 4);
-	writeback(ring + head_idx, n * 4);
-	head_idx += n;
-	ctl->head = head_gen << 20 | head_idx;
-	return 1;
 }
 
 void nz_avp_publish(const uint32_t *w, int n)

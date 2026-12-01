@@ -2,7 +2,7 @@
  *
  * Both cores run gpu_unai on the same command stream; each one draws only its own VRAM rows
  * (nz_row_skip). The MCPU sends the commands through a ring in shared memory; commands that may
- * touch any row (VRAM moves, uploads) run on the MCPU alone while the SCPU is idle.
+ * touch any row (lines, VRAM moves, uploads) run on the MCPU alone while the SCPU is idle.
  *
  * Shared memory is one physically contiguous region found among locked user pages (see
  * nz_avp_host.c); the SCPU has no TLB and uses KSEG0 (cached) addresses into it.
@@ -58,8 +58,6 @@ extern "C" {
 int nz_avp_on(void);
 void nz_avp_emergency_stop(void);
 void nz_avp_publish(const uint32_t *words, int n);
-int nz_avp_try_publish(const uint32_t *words, int n);
-int nz_avp_poll_idle(void);
 void nz_avp_wait_idle(void);
 void nz_avp_barrier_begin(void);
 void nz_avp_rows_written(int y, int h);

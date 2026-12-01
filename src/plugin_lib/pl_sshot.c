@@ -37,11 +37,6 @@
 // (Simple pixel-dropping downscaling.. TODO: add interpolation)
 void pl_screenshot_160x120_rgb565(uint16_t *dst)
 {
-#ifdef NZ_AVP_SPLIT
-  extern void renderer_deferred_read(void);
-  renderer_deferred_read();
-  GPU_getScreenInfo(&pl_data.sinfo);
-#endif
   memset((void*)dst, 0, 160*120*2);
   int x = pl_data.sinfo.x;
   int y = pl_data.sinfo.y;
