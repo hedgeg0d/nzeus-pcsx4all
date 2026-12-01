@@ -243,11 +243,11 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
   int pos = 0, cmd = 0;
   while (pos < list_len) {
     int start = pos, words = 0;
-    unsigned kind = nz_avp_barrier_cmd(list[pos] >> 24) ? NZ_MOVE : NZ_DRAW;
+    unsigned kind = nz_avp_barrier_at(list + pos, list_len - pos) ? NZ_MOVE : NZ_DRAW;
     while (pos < list_len) {
       unsigned c = list[pos] >> 24;
       if (c >= 0xa0 && c <= 0xdf) { cmd = c; break; }
-      if ((nz_avp_barrier_cmd(c) ? NZ_MOVE : NZ_DRAW) != kind) break;
+      if ((nz_avp_barrier_at(list + pos, list_len - pos) ? NZ_MOVE : NZ_DRAW) != kind) break;
       int n = nz_packet_words(list + pos, list_len - pos);
       if (!n) { cmd = -1; break; }
       // Ring batches must fit, and a budget must end on a whole command.

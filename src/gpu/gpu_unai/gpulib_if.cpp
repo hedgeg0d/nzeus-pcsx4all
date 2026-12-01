@@ -746,9 +746,19 @@ void renderer_sync_ecmds(uint32_t *ecmds)
 //  reaches their fence; writeback + epoch then make their pixels visible to the AVP.
 #include "nz_avp.h"
 
-static int nz_avp_barrier_cmd(u32 c)
+// A VRAM move onto itself or with a zero size is dropped by gpuMoveImage. Tekken 3 sends one
+// every frame (0,0 -> 0,0); as a barrier it would sync both cores and drop both caches per frame.
+static int nz_avp_noop_move(const u32 *p, int left)
 {
-  return c >= 0x80 && c < 0xa0;
+  if (left < 4 || (p[0] >> 24) != 0x80) return 0;
+  int same = (p[1] & 0x3ff) == (p[2] & 0x3ff) && ((p[1] >> 16) & 0x1ff) == ((p[2] >> 16) & 0x1ff);
+  return same || (p[3] & 0xffff) == 0 || (p[3] >> 16) == 0;
+}
+
+static int nz_avp_barrier_at(const u32 *p, int left)
+{
+  u32 c = p[0] >> 24;
+  return c >= 0x80 && c < 0xa0 && !nz_avp_noop_move(p, left);
 }
 
 static void nz_avp_written(int cmd, const u32 *p)
