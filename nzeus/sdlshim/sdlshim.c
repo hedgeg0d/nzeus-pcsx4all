@@ -299,44 +299,55 @@ static void nz_cfg_path(char *buf, size_t n, int this_game)
 	snprintf(buf, n, "%s/.pcsx4all/games/%s.cfg", home ? home : ".", name);
 }
 
+static int cfg_ge = -1, cfg_fps = -1;
+
 static void nz_cfg_load(void)
 {
 	char path[512], key[32];
 	const char *env = getenv("NZ_GE");
+	const char *fps_env = getenv("NZ_SHOW_FPS");
 	int v;
 	FILE *f;
 
 	ge_enabled = !env || atoi(env) != 0;
+	show_fps = fps_env && atoi(fps_env) != 0;
 	nz_cfg_path(path, sizeof path, 0);
 	if ((f = fopen(path, "r"))) {
 		while (fscanf(f, "%31s %d", key, &v) == 2)
 			if (!strcmp(key, "LineSkip") && v >= 0 && v < IL_COUNT) ilace_mode = v;
-			else if (!strcmp(key, "ShowFps")) show_fps = v != 0;
+			else if (!strcmp(key, "ShowFps") && !fps_env) show_fps = v != 0;
 		fclose(f);
 	}
 	nz_cfg_path(path, sizeof path, 1);
 	if ((f = fopen(path, "r"))) {
 		while (fscanf(f, "%31s %d", key, &v) == 2)
-			if (!strcmp(key, "ScaleWithGE")) ge_enabled = v != 0;
+			if (!strcmp(key, "ScaleWithGE")) ge_enabled = cfg_ge = (v != 0);
+			else if (!strcmp(key, "ShowFps")) show_fps = cfg_fps = (v != 0);
 		fclose(f);
 	}
 }
 
-static void nz_cfg_save(int ge_changed)
+static void nz_cfg_save(int ge_changed, int fps_changed)
 {
 	char path[512];
 	FILE *f;
 
 	nz_cfg_path(path, sizeof path, 0);
-	if ((f = fopen(path, "w"))) { fprintf(f, "LineSkip %d\nShowFps %d\n", ilace_mode, show_fps); fclose(f); }
-	if (!ge_changed) return;
+	if ((f = fopen(path, "w"))) { fprintf(f, "LineSkip %d\n", ilace_mode); fclose(f); }
+	if (!ge_changed && !fps_changed) return;
+	if (ge_changed) cfg_ge = ge_enabled;
+	if (fps_changed) cfg_fps = show_fps;
 	nz_cfg_path(path, sizeof path, 1);
 	{
 		char dir[512], *slash;
 		snprintf(dir, sizeof dir, "%s", path);
 		if ((slash = strrchr(dir, '/'))) { *slash = 0; mkdir(dir, 0755); }
 	}
-	if ((f = fopen(path, "w"))) { fprintf(f, "ScaleWithGE %d\n", ge_enabled); fclose(f); }
+	if ((f = fopen(path, "w"))) {
+		if (cfg_ge >= 0) fprintf(f, "ScaleWithGE %d\n", cfg_ge);
+		if (cfg_fps >= 0) fprintf(f, "ShowFps %d\n", cfg_fps);
+		fclose(f);
+	}
 }
 
 static void ge_open(void)
@@ -827,7 +838,7 @@ static void menu_draw(int sel)
 
 static void run_menu(SDL_Surface *s)
 {
-	int sel = M_RESUME, open = 1, redraw = 0, k, ge_changed = 0;
+	int sel = M_RESUME, open = 1, redraw = 0, k, ge_changed = 0, fps_changed = 0;
 	struct input_event ev;
 
 	size_t bytes = (size_t)SCR_W * SCR_H * 2;
@@ -866,7 +877,7 @@ static void run_menu(SDL_Surface *s)
 					if (ev.value != 1) break;
 					if (sel == M_RESUME) open = 0;
 					else if (sel == M_QUIT) {
-						config_save(); nz_cfg_save(ge_changed);
+						config_save(); nz_cfg_save(ge_changed, fps_changed);
 						if (sioSyncMcds) sioSyncMcds();
 						exit(0);
 					}
@@ -880,7 +891,7 @@ static void run_menu(SDL_Surface *s)
 				}
 				if (!step) continue;
 				switch (sel) {
-				case M_FPS: show_fps = !show_fps; break;
+				case M_FPS: show_fps = !show_fps; fps_changed = 1; break;
 				case M_SKIP:				/* AUTO(-1) .. 3 */
 					Config.FrameSkip += step;
 					if (Config.FrameSkip > FRAMESKIP_MAX) Config.FrameSkip = FRAMESKIP_MIN;
@@ -900,7 +911,7 @@ static void run_menu(SDL_Surface *s)
 	menu_back = menu_buf = NULL;
 	osd_until = 0;				/* (the menu showed the volume itself) */
 	config_save();
-	nz_cfg_save(ge_changed);
+	nz_cfg_save(ge_changed, fps_changed);
 	memset(keystate, 0, sizeof keystate);
 	select_hold_cancel(&sel_hold);
 	sel_tap_until = 0;
