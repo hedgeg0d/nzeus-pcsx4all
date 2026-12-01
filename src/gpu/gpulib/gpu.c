@@ -797,7 +797,13 @@ void GPU_updateLace(void)
     nz_gpu_rec(3, NULL, 0);
   if (gpu.cmd_len > 0)
     flush_cmd_buffer();
+#ifdef NZ_AVP_SPLIT
+  { extern int nz_avp_frame_barrier; nz_avp_frame_barrier = 1;
+    renderer_flush_queues();
+    nz_avp_frame_barrier = 0; }
+#else
   renderer_flush_queues();
+#endif
 
   if (gpu.status.blanking)
   {

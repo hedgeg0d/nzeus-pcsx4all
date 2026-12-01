@@ -108,10 +108,14 @@ static void mcpu_dcache_flush(void)
 
 /* Before the MCPU reads or writes rows that are not its own: the SCPU idle, and no stale or
  * dirty MCPU lines of those rows (a stale line written back would undo SCPU pixels). */
+int nz_avp_frame_barrier;	/* set by GPU_updateLace around its flush */
+static int nowait = -1;		/* experiment NZ_AVP_NOWAIT: wait for the SCPU only at the frame end */
 void nz_avp_barrier_begin(void)
 {
 	if (!on) return;
-	nz_avp_wait_idle();
+	if (nowait < 0) nowait = getenv("NZ_AVP_NOWAIT") != NULL;
+	if (!nowait || nz_avp_frame_barrier)
+		nz_avp_wait_idle();
 	mcpu_dcache_flush();
 }
 
