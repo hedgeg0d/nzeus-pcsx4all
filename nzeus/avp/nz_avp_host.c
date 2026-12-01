@@ -336,7 +336,14 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	if (pthread_create(&hb, NULL, heartbeat, NULL)) { fprintf(stderr, "nz_avp: no heartbeat thread\n"); return NULL; }
 	pthread_detach(hb);
 
-	R(0x3b0) = 0x80000000u | (332u << 16) | (r3b0 & 0xffff);	/* 799.2 MHz */
+	unsigned pll = 332;	/* 799.2 MHz; NZ_AVP_MHZ (experiment): M = (MHz * 10 - 24) / 24 */
+	{
+		const char *e = getenv("NZ_AVP_MHZ");
+		int mhz = e ? atoi(e) : 0;
+		if (mhz >= 600 && mhz <= 1000) pll = (unsigned)(mhz * 10 - 24) / 24;
+		if (e) fprintf(stderr, "nz_avp: SCPU PLL M=%u, %.1f MHz\n", pll, (pll * 24 + 24) / 10.0);
+	}
+	R(0x3b0) = 0x80000000u | (pll << 16) | (r3b0 & 0xffff);
 	__sync_synchronize(); usleep(5000);
 	R(0x9c) = (r9c & ~0x700u) | 0x700u | 0x80000u;
 	__sync_synchronize(); usleep(1000);
