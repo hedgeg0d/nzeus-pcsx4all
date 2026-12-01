@@ -569,13 +569,19 @@ static noinline int do_cmd_list_skip(uint32_t *data, int count, int *last_cmd)
 
 // NZEUS: the frontend may still be copying the shown picture out of VRAM (asynchronous flip):
 //  it is waited for before anything changes VRAM. The frontend sets nz_vout_pending.
-int nz_vout_pending;
+//  NZ_AVP_DEFER: the renderer does not wait; it notes the drawing commands down (and keeps the GPU
+//  state up to date) and draws them once the copy is done (nz_vout_drain; nz_vout_defer_n words
+//  waiting). Everything else that changes or reads VRAM drains first.
+int nz_vout_pending, nz_vout_defer, nz_vout_defer_n;
 void __attribute__((weak)) nz_vout_settle(void) { nz_vout_pending = 0; }
+void __attribute__((weak)) nz_vout_drain(void) { nz_vout_settle(); }
+int __attribute__((weak)) nz_vout_done(void) { return 1; }
+void __attribute__((weak)) nz_vout_test_flip(void) {}
 
 static noinline int do_cmd_buffer(uint32_t *data, int count)
 {
   int cmd, pos;
-  if (unlikely(nz_vout_pending))
+  if (unlikely(nz_vout_pending) && !nz_vout_defer)
     nz_vout_settle();
   uint32_t old_e3 = gpu.ex_regs[3];
   int vram_dirty = 0;
@@ -585,6 +591,8 @@ static noinline int do_cmd_buffer(uint32_t *data, int count)
   {
     if (gpu.dma.h && !gpu.dma_start.is_read)   // XXX: need to verify
     {
+      if (unlikely(nz_vout_pending || nz_vout_defer_n))
+        nz_vout_drain();
       vram_dirty = 1;
       pos += do_vram_io(data + pos, count - pos, 0);
       if (pos == count)
@@ -760,6 +768,8 @@ uint32_t GPU_readStatus(void)
 
   if (unlikely(gpu.cmd_len > 0))
     flush_cmd_buffer();
+  if (unlikely(nz_vout_defer_n) && nz_vout_done())
+    nz_vout_drain();
 
   ret = gpu.status.reg;
   log_io("gpu_read_status %08x\n", ret);
@@ -769,8 +779,7 @@ uint32_t GPU_readStatus(void)
 long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
 {
   int i;
-  if (nz_vout_pending)
-    nz_vout_settle();
+  nz_vout_drain();
 
   switch (type)
   {
@@ -813,6 +822,7 @@ void GPU_updateLace(void)
 #ifdef NZ_AVP_SPLIT
   nz_avp_frame_done();
 #endif
+  nz_vout_test_flip();
 
   if (gpu.status.blanking)
   {

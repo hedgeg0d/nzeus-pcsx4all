@@ -550,6 +550,12 @@ void nz_vout_settle(void)
 	hw_ge_src_bgr555(1);
 }
 
+/* gpulib (NZ_AVP_DEFER): has the copy finished? Then nz_vout_settle will not wait. */
+int nz_vout_done(void)
+{
+	return !pend.on || hw_ge_idle();
+}
+
 static int flip_real(SDL_Surface *s)
 {
 	static uint16_t row[SCR_W];

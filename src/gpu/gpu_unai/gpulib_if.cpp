@@ -833,11 +833,9 @@ static void nz_sim_run(unsigned int *p, int n)
   memcpy(gpu.ex_regs, ex, sizeof ex);
 }
 
-int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
+static int nz_avp_dispatch(unsigned int *list, int list_len, int *last_cmd)
 {
-  int sim = nz_sim_on();
-  if (!nz_avp_on() && !sim)
-    return do_cmd_list_core(list, list_len, last_cmd);
+  int sim = nz_sim;
   unsigned int *p = list, *end = list + list_len;
   int cmd = 0;
   while (p < end) {
@@ -882,6 +880,153 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
   *last_cmd = cmd;
   return p - list;
 }
+
+// NZ_AVP_DEFER=1 (with the asynchronous flip): while the GE still copies the shown picture out
+//  of VRAM, drawing commands are not drawn but noted down. They still run once on this core with
+//  no rows to draw (an empty band: everything is clipped away), so the GPU state (draw mode, clip
+//  area, offsets, the status bits the game reads) stays exactly as without the delay. When the
+//  copy is done (or anything else needs VRAM) the renderer state goes back to where the notes
+//  start and the notes run for real: both cores draw them as usual.
+extern "C" {
+extern int nz_vout_pending, nz_vout_defer, nz_vout_defer_n;
+void nz_vout_settle(void);
+int nz_vout_done(void);
+}
+#define NZ_DEFER_WORDS (1 << 18)
+static int nz_defer_init = -1, nz_defer_test, nz_defer_count;
+static u32 *nz_defer_buf;
+static gpu_unai_t nz_defer_state;
+static uint32_t nz_defer_ex[8];
+static int nz_defer_area[2];
+static unsigned char nz_skip_all[512];
+static unsigned long nz_defer_runs, nz_defer_words, nz_defer_full, nz_defer_polled;
+
+static void nz_defer_stats(void)
+{
+  fprintf(stderr, "nz_defer: %lu runs, %lu words noted down, %lu drawn early when the copy was done, %lu full\n",
+          nz_defer_runs, nz_defer_words, nz_defer_polled, nz_defer_full);
+}
+
+static int nz_defer_setup(void)
+{
+  if (nz_defer_init < 0) {
+    const char *e = getenv("NZ_AVP_DEFER"), *t = getenv("NZ_AVP_DEFER_TEST");
+    nz_defer_init = (e && atoi(e) > 0) || t;
+    nz_defer_test = t ? atoi(t) : 0;		// PC tests: the "copy" lasts this many drawing calls
+    if (nz_defer_init) {
+      nz_defer_buf = (u32 *)malloc(NZ_DEFER_WORDS * 4);
+      if (!nz_defer_buf) nz_defer_init = 0;
+      memset(nz_skip_all, 1, sizeof nz_skip_all);
+      if (nz_defer_init) { atexit(nz_defer_stats); fprintf(stderr, "nz_defer: drawing waits for the picture copy in a list\n"); }
+    }
+    nz_vout_defer = nz_defer_init;
+  }
+  return nz_defer_init;
+}
+
+extern "C" void nz_vout_test_flip(void)
+{
+  if (nz_defer_test && nz_defer_setup()) { nz_vout_pending = 1; nz_defer_count = nz_defer_test; }
+}
+
+static int nz_copy_done(void)
+{
+  if (nz_defer_test) return --nz_defer_count <= 0;
+  return nz_vout_done();
+}
+
+// the commands run with no rows to draw; VRAM moves are skipped (they only write pixels)
+static int nz_defer_dry(unsigned int *list, int list_len, int *last_cmd)
+{
+  unsigned char *own = nz_row_skip;
+  int b0 = nz_band_y0, b1 = nz_band_y1;
+  nz_row_skip = nz_skip_all;
+  nz_band_y0 = nz_band_y1 = 0;
+  NZ_AREA_Y(nz_area_y0, nz_area_y1);
+  unsigned int *p = list, *end = list + list_len;
+  int cmd = 0;
+  while (p < end) {
+    u32 c = *p >> 24;
+    if (nz_avp_barrier_at(p, end - p)) {
+      if (c >= 0x80 && end - p >= 4) { p += 4; cmd = c; continue; }
+      nz_one_cmd = 1;
+      int n = do_cmd_list_core(p, end - p, &cmd);
+      nz_one_cmd = 0;
+      if (n == 0) break;
+      p += n;
+      continue;
+    }
+    unsigned int *q = p;
+    while (q < end) {
+      u32 cq = *q >> 24;
+      if (nz_avp_barrier_at(q, end - q) || cq == 0xa0 || cq == 0xc0) break;
+      u32 len = cmd_lengths[cq];
+      if (q + 1 + len > end) break;
+      q += 1 + len;
+    }
+    if (q == p) {
+      p += do_cmd_list_core(p, end - p, &cmd);
+      break;
+    }
+    p += do_cmd_list_core(p, q - p, &cmd);
+  }
+  nz_row_skip = own;
+  nz_band_y0 = b0; nz_band_y1 = b1;
+  NZ_AREA_Y(nz_area_y0, nz_area_y1);
+  *last_cmd = cmd;
+  return p - list;
+}
+
+// draw what was noted down (after the copy)
+extern "C" void nz_vout_drain(void)
+{
+  if (nz_vout_pending) nz_vout_settle();
+  if (!nz_vout_defer_n) return;
+  int n = nz_vout_defer_n, cmd;
+  nz_vout_defer_n = 0;
+  gpu_unai = nz_defer_state;
+  memcpy(gpu.ex_regs, nz_defer_ex, sizeof nz_defer_ex);
+  NZ_AREA_Y(nz_defer_area[0], nz_defer_area[1]);
+  int done = nz_avp_dispatch(nz_defer_buf, n, &cmd);
+  if (done != n) { fprintf(stderr, "nz_defer: replay stopped at %d of %d words\n", done, n); abort(); }
+}
+
+static int nz_defer_note(unsigned int *list, int list_len, int *last_cmd)
+{
+  if (nz_vout_defer_n + list_len > NZ_DEFER_WORDS) {
+    nz_defer_full++;
+    nz_vout_drain();
+    return nz_avp_dispatch(list, list_len, last_cmd);
+  }
+  if (!nz_vout_defer_n) {
+    nz_defer_state = gpu_unai;
+    memcpy(nz_defer_ex, gpu.ex_regs, sizeof nz_defer_ex);
+    nz_defer_area[0] = nz_area_y0; nz_defer_area[1] = nz_area_y1;
+    nz_defer_runs++;
+  }
+  int n = nz_defer_dry(list, list_len, last_cmd);
+  memcpy(nz_defer_buf + nz_vout_defer_n, list, n * 4);
+  nz_vout_defer_n += n;
+  nz_defer_words += n;
+  return n;
+}
+
+int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
+{
+  int sim = nz_sim_on();
+  if (!nz_avp_on() && !sim)
+    return do_cmd_list_core(list, list_len, last_cmd);
+  if (nz_defer_setup()) {
+    if (nz_vout_pending) {
+      if (!nz_copy_done())
+        return nz_defer_note(list, list_len, last_cmd);
+      if (nz_vout_defer_n) nz_defer_polled++;
+      nz_vout_drain();
+    } else if (nz_vout_defer_n)
+      nz_vout_drain();
+  }
+  return nz_avp_dispatch(list, list_len, last_cmd);
+}
 #endif
 
 void renderer_update_caches(int x, int y, int w, int h)
@@ -894,6 +1039,7 @@ void renderer_update_caches(int x, int y, int w, int h)
 void renderer_flush_queues(void)
 {
 #ifdef NZ_AVP_SPLIT
+  if (nz_vout_defer) nz_vout_drain();
   if (nz_avp_on()) nz_avp_barrier_begin();
 #endif
 }
