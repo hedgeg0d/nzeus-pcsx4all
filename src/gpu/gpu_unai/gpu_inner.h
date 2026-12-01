@@ -854,17 +854,17 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, u16 *pDst, u32 count)
         u32 tv=((l_v>>10)&0xff)*FRAME_BYTE_STRIDE;
         u8 rgb=((u8*)TBA_)[tv+(tu>>1)];
         uSrc=CBA_[(rgb>>((tu&1)<<2))&0xf];
-        if (!uSrc) goto endpolytext;
+        NZ_T(0x7e000000 | uSrc); if (!uSrc) goto endpolytext;
       }
       if (CF_TEXTMODE==2)    //  8bpp (CLUT)
       {
         uSrc = CBA_[(((u8*)TBA_)[(l_u>>10)+((l_v>>10)&0xff)*FRAME_BYTE_STRIDE])];
-        if (!uSrc) goto endpolytext;
+        NZ_T(0x7e000000 | uSrc); if (!uSrc) goto endpolytext;
       }
       if (CF_TEXTMODE==3)    // 16bpp
       {
         uSrc = TBA_[(l_u>>10)+((l_v>>10)&0xff)*FRAME_STRIDE];
-        if (!uSrc) goto endpolytext;
+        NZ_T(0x7e000000 | uSrc); if (!uSrc) goto endpolytext;
       }
 
       // Save source MSB, as blending or lighting will not (Silent Hill)
@@ -918,6 +918,7 @@ static void gpuPolySpanFn(const gpu_unai_t &gpu_unai, u16 *pDst, u32 count)
       {
         *pDst = uSrc;
       }
+      NZ_T(0x5d000000 | *pDst | (uDst << 16 & 0));
     endpolytext:
       pDst++;
       l_u = (l_u + l_u_inc) & l_u_msk;

@@ -8,6 +8,7 @@
 
 struct psx_gpu gpu;
 extern unsigned char *nz_row_skip;
+extern unsigned int *nz_trace_buf, nz_trace_target, nz_trace_n;
 int renderer_init(void);
 int do_cmd_list(unsigned int *list, int list_len, int *last_cmd);
 void scpu_park(void) __attribute__((noreturn));
@@ -47,8 +48,9 @@ static void dcache_drop_all(void)
 		".set push\n\t.set noreorder\n\t"
 		"mtc0 $zero, $28, 2\n\tmtc0 $zero, $29, 2\n\tssnop\n\tssnop\n\tssnop\n\t"
 		".set pop" ::: "memory");
+	/* Index_Writeback_Inv_D: the cache is write-back, dirty lines must reach memory first */
 	for (uintptr_t a = 0x80000000u; a < 0x80004000u; a += 16)
-		__asm__ volatile("cache 0x9, 0(%0)" :: "r"(a) : "memory");
+		__asm__ volatile("cache 0x1, 0(%0)" :: "r"(a) : "memory");
 	__asm__ volatile("sync" ::: "memory");
 }
 
@@ -71,6 +73,8 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 	gpu.vram = (uint16_t *)c->vram;
 	renderer_init();
 	nz_row_skip = row_skip;
+	nz_trace_target = c->trace_target;
+	nz_trace_buf = (unsigned int *)((uintptr_t)c + 0x800);
 	{	/* debugging: the config as this side sees it */
 		uint32_t w = 0;
 		memcpy(&w, &gpu_unai_config_ext, sizeof gpu_unai_config_ext < 4 ? sizeof gpu_unai_config_ext : 4);
@@ -78,9 +82,10 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 	}
 
 	uint32_t *ring = (uint32_t *)c->ring, rw = c->ring_words, limit = c->idle_limit;
-	uint32_t gen = 0, tail = 0, epoch = c->epoch, last = count();
+	uint32_t gen = 0, tail = 0, epoch = c->epoch, last = count(), dirty = 0;
 
 	c->tail = 0;
+	c->done = 0;
 	__asm__ volatile("sync" ::: "memory");
 	c->magic = NZ_AVP_MAGIC;
 	c->state = 1;
@@ -127,6 +132,13 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 		}
 		uint32_t idx = NZ_AVP_IDX(h);
 		if (idx == tail) {
+			uint32_t here = gen << 20 | tail;
+			if (c->want == here && c->done != here) {	/* asked: drawn pixels out to memory */
+				if (dirty) dcache_drop_all();
+				dirty = 0;
+				__asm__ volatile("sync" ::: "memory");
+				c->done = here;
+			}
 			if (count() - last > limit) {
 				c->state = 2;
 				scpu_park();
@@ -153,9 +165,11 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 		c->busy += count() - t0;
 		c->words += idx - tail;
 		c->batches++;
+		c->trace_n = nz_trace_n;
 		tail = idx;
 		__asm__ volatile("sync" ::: "memory");
 		c->tail = gen << 20 | tail;
+		dirty = 1;
 		last = count();
 	}
 }

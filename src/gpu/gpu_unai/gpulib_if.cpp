@@ -273,6 +273,11 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
       break;
     }
 
+    if (cmd >= 0x34 && cmd <= 0x3f && (cmd & 0x34) == 0x34) {	// NZEUS debugging: Gouraud-textured
+      nz_gt_count++;
+      nz_trace = (nz_trace_target && nz_gt_count == nz_trace_target) ? nz_trace_buf : NULL;
+    } else
+      nz_trace = NULL;
 #define PRIM cmd
     gpu_unai.PacketBuffer.U4[0] = list[0];
     for (i = 1; i <= len; i++)
@@ -856,6 +861,8 @@ void renderer_set_interlace(int enable, int is_odd)
 
 int nz_ilace_parity, nz_ilace_fill_skip;
 unsigned char *nz_row_skip;
+unsigned int *nz_trace, *nz_trace_buf, nz_trace_n, nz_gt_count, nz_trace_target;
+
 
 // NZEUS: change the forced line skip ("interlace") while a game runs
 void nz_gpu_set_ilace(int v)

@@ -17,7 +17,10 @@ nz_avp_ctl_word:
 	move	$s0, $t0
 	lw	$s1, 8($s0)		# ctl (KSEG1)
 
-	# Config as the vendor sets it (K0 = 3, MIPS16, NLB)
+	# Config as the vendor sets it: K0 = 3 (write-back, no allocate on a store miss), MIPS16, NLB.
+	# Write-back: a store that hits a cached line stays in this cache until written back, so
+	# scpu_main.c writes the whole data cache back before it reports work as done. (K0 = 0 is
+	# correct but runs about 10x slower: it behaves as uncached here.)
 	mfc0	$t1, $16, 0
 	lui	$t2, 0xf1ff
 	ori	$t2, $t2, 0x7ff8

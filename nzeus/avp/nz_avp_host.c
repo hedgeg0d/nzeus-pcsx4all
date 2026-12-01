@@ -69,9 +69,10 @@ void nz_avp_wait_idle(void)
 {
 	if (!on) return;
 	uint32_t h = head_gen << 20 | head_idx;
-	if (ctl->tail == h) return;
+	if (ctl->done == h) return;
+	ctl->want = h;
 	double t0 = now();
-	while (ctl->tail != h) {
+	while (ctl->done != h) {
 		if (ctl->magic != NZ_AVP_MAGIC || ctl->state != 1) {
 			fprintf(stderr, "nz_avp: SCPU stopped (state %u)\n", ctl->state);
 			abort();
@@ -270,11 +271,12 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size)
 		ctl->row_skip[y] = !scpu;
 		mcpu_skip[y] = scpu;
 	}
-	ctl->vram = k0 + OFF_VRAM;
+	ctl->vram = (getenv("NZ_AVP_UNCACHED") ? (k0 | 0x20000000u) : k0) + OFF_VRAM;	/* debugging: KSEG1 */
 	ctl->ring = k0 + OFF_RING;
 	ctl->ring_words = ring_words;
 	ctl->idle_limit = 3u * 399600000u;
 	ctl->host = NZ_AVP_HOST;
+	if (getenv("NZ_TRACE")) ctl->trace_target = atoi(getenv("NZ_TRACE"));
 	head_gen = head_idx = 0;
 
 	/* from here on the SCPU may run: no signal may end us without stopping it */
@@ -346,4 +348,12 @@ void nz_avp_check(const char *when)
 		"half %04x -> ^8001, read back %04x (%s), word now %08x\n",
 		sc[0], sc[1], sc[1] == (sc[0] ^ 0x5a5a5a5au) ? "ok" : "STALE",
 		sc[2], sc[3], sc[3] == (sc[2] ^ 0x8001u) ? "ok" : "STALE", sc[4]);
+}
+
+void nz_avp_trace_dump(FILE *f)
+{
+	if (!on) return;
+	nz_avp_wait_idle();
+	volatile uint32_t *t = (volatile uint32_t *)((volatile uint8_t *)ctl + 0x800);
+	for (uint32_t i = 0; i < ctl->trace_n && i < 512; i++) fprintf(f, "%08x\n", t[i]);
 }

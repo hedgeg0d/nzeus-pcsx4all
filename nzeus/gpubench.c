@@ -41,6 +41,8 @@ void *nz_avp_setup(const char *image, int share, size_t front, size_t size);
 void nz_avp_wait_idle(void);
 void nz_avp_sync_for_read(void);
 void nz_avp_check(const char *when);
+void nz_avp_trace_dump(FILE *f);
+int nz_avp_on(void);
 void *nz_gpu_vram(size_t front, size_t back)
 {
 	const char *n = getenv("NZ_AVP");
@@ -54,6 +56,8 @@ void *nz_gpu_vram(size_t front, size_t back) { (void)front; (void)back; return N
 #define nz_avp_wait_idle() do {} while (0)
 #define nz_avp_sync_for_read() do {} while (0)
 #define nz_avp_check(w) do {} while (0)
+#define nz_avp_trace_dump(f) do {} while (0)
+#define nz_avp_on() 0
 #endif
 
 PcsxConfig Config;
@@ -171,6 +175,9 @@ int main(int argc, char **argv)
 		if (mprotect((void *)a, atoi(getenv("NZ_GUARD")) << 12, PROT_NONE)) perror("mprotect");
 		fprintf(stderr, "guard: %d pages from %p (vram %p)\n", atoi(getenv("NZ_GUARD")), (void *)a, (void *)gpu.vram);
 	}
+	extern unsigned int *nz_trace_buf, nz_trace_n, nz_gt_count, nz_trace_target;
+	static unsigned int tbuf[512];
+	if (getenv("NZ_TRACE") && !nz_avp_on()) { nz_trace_target = atoi(getenv("NZ_TRACE")); nz_trace_buf = tbuf; }
 	if (getenv("NZ_PERF"))
 		perf_open();
 	for (r = 0; r < rounds; r++) {
@@ -214,6 +221,15 @@ int main(int argc, char **argv)
 	hash = 2166136261u;
 	for (i = 0; i < 1024 * 512; i++)	/* (as the PS1 lays it out, whatever the row stride) */
 		hash = (hash ^ gpu.vram[i / 1024 * NZ_VRAM_STRIDE + i % 1024]) * 16777619u;
+	if (getenv("NZ_TRACE_OUT")) {	/* debugging: the traced poly, one word per line */
+		FILE *t = fopen(getenv("NZ_TRACE_OUT"), "w");
+		if (t) {
+			if (nz_avp_on()) nz_avp_trace_dump(t);
+			else for (i = 0; i < nz_trace_n && i < 512; i++) fprintf(t, "%08x\n", tbuf[i]);
+			fclose(t);
+		}
+	}
+	fprintf(stderr, "gt polys: %u\n", nz_gt_count);
 	if (getenv("NZ_DUMP")) {	/* debugging: the VRAM as the PS1 lays it out */
 		FILE *d = fopen(getenv("NZ_DUMP"), "wb");
 		for (i = 0; d && i < 512; i++) fwrite(gpu.vram + i * NZ_VRAM_STRIDE, 2, 1024, d);

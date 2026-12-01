@@ -29,6 +29,8 @@ struct nz_avp_ctl {		/* uncached on both sides */
 	uint32_t host;		/* MCPU: NZ_AVP_HOST; anything else and the SCPU parks itself */
 	uint32_t head;		/* MCPU: end of published words */
 	uint32_t tail;		/* SCPU: end of processed words */
+	uint32_t done;		/* SCPU: end of words whose pixels are in memory (cache written back) */
+	uint32_t want;		/* MCPU: "write your cache back once you reach this head" */
 	uint32_t epoch;		/* MCPU: bumped after MCPU-only VRAM writes */
 	uint32_t cmd;		/* MCPU: NZ_AVP_STOP = leave the shared memory and spin in MMIO */
 	uint32_t vram;		/* KSEG0 address of gpu.vram */
@@ -41,6 +43,8 @@ struct nz_avp_ctl {		/* uncached on both sides */
 	uint32_t invals;	/* SCPU: full data cache drops */
 	uint32_t state;		/* SCPU: 1 ready, 2 parked by idle limit, 3 parked by host loss */
 	uint32_t pad[1];
+	uint32_t trace_target;	/* debugging: trace the Nth Gouraud-textured poly into ctl + 0x800 */
+	uint32_t trace_n;
 	uint8_t config[16];	/* gpu_unai_config_ext */
 	uint8_t row_skip[512];	/* the SCPU's rows: 1 = leave to the MCPU */
 };

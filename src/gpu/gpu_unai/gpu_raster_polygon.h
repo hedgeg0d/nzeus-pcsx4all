@@ -1259,6 +1259,8 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
     if (polyUseTriangle(vbuf, cur_pass, vptrs) == false){
       continue;
     }
+    NZ_T(0xabcd0000 | cur_pass);
+    for (int t_ = 0; t_ < 3; t_++) { NZ_T(vptrs[t_]->x); NZ_T(vptrs[t_]->y); }
 
     s32 xa, xb, ya, yb;
     s32 x3, dx3, x4, dx4, dx;
@@ -1746,6 +1748,7 @@ void gpuDrawPolyGT(const PtrUnion packet, const PP gpuPolySpanDriver, u32 is_qua
         if (xb > xmax) {
           xb = xmax;
         }
+        NZ_T(0x70000000 | ya << 16 | xa); 
         if ((xb - xa) > 0){
           NZ_PREFETCH_ROW(PixelBase + FRAME_STRIDE + xa, xb - xa);
           gpuPolySpanDriver(gpu_unai, PixelBase + xa, (xb - xa));

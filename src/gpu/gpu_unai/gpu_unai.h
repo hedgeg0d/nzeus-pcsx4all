@@ -283,6 +283,9 @@ extern "C" int nz_ilace_parity, nz_ilace_fill_skip;
 // NZEUS: rows this core leaves to the other one when the drawing is split between the main
 //  core and the AVP (SCPU): nz_row_skip[y & 511] != 0 means skip. NULL = draw every row.
 extern "C" unsigned char *nz_row_skip;
+// NZEUS debugging: trace values of one chosen Gouraud-textured poly (nz_trace != NULL while on)
+extern "C" unsigned int *nz_trace, *nz_trace_buf, nz_trace_n, nz_gt_count, nz_trace_target;
+#define NZ_T(v) do { if (nz_trace) nz_trace[nz_trace_n++ & 511] = (unsigned int)(v); } while (0)
 #define NZ_SKIP_ROW(y, li) ((((y) ^ nz_ilace_parity) & (li)) || (nz_row_skip && nz_row_skip[(y) & 511]))
 
 static gpu_unai_t gpu_unai;
