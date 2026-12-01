@@ -292,6 +292,15 @@ extern "C" unsigned int *nz_trace, *nz_trace_buf, nz_trace_n, nz_gt_count, nz_tr
 #endif
 #ifdef NZ_ROW_SPLIT	/* builds that can split rows with the AVP (both sides) */
 #define NZ_SKIP_ROW(y, li) ((((y) ^ nz_ilace_parity) & (li)) || (nz_row_skip && nz_row_skip[(y) & 511]))
+// NZEUS: the rows [nz_band_y0, nz_band_y1) hold all of this core's rows (nz_band_from_skip).
+//  The drawing area's rows are kept in nz_area_y0/y1 and the area the rasterizers clip to is
+//  cut down to the band: with the rows split in two bands (NZ_AVP_BAND), a polygon or sprite
+//  outside this core's band is dropped before any edge set-up. nz_row_skip still decides.
+extern "C" int nz_band_y0, nz_band_y1, nz_area_y0, nz_area_y1;
+extern "C" void nz_band_from_skip(void);
+#define NZ_AREA_Y(lo, hi) do { nz_area_y0 = (lo); nz_area_y1 = (hi); \
+  gpu_unai.DrawingArea[1] = nz_area_y0 > nz_band_y0 ? nz_area_y0 : nz_band_y0; \
+  gpu_unai.DrawingArea[3] = nz_area_y1 < nz_band_y1 ? nz_area_y1 : nz_band_y1; } while (0)
 #else
 #define NZ_SKIP_ROW(y, li) (((y) ^ nz_ilace_parity) & (li))
 #endif

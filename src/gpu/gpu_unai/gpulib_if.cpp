@@ -211,7 +211,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
     {
       // GP0(E3h) - Set Drawing Area top left (X1,Y1)
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
+#ifdef NZ_ROW_SPLIT
+      NZ_AREA_Y((cmd_word >> 10) & 0x3FF, nz_area_y1);
+#else
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
+#endif
     }
     break;
 
@@ -219,7 +223,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
     {
       // GP0(E4h) - Set Drawing Area bottom right (X2,Y2)
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
+#ifdef NZ_ROW_SPLIT
+      NZ_AREA_Y(nz_area_y0, ((cmd_word >> 10) & 0x3FF) + 1);
+#else
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
+#endif
     }
     break;
 
@@ -299,6 +307,16 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
           // NZEUS: fill only the lines drawn this frame (and, split with the AVP, only
           //  this core's rows), one line at a time
           s32 y0 = packet.S2[3], h0 = packet.S2[5] & 0x3ff, y;
+          if (!(nz_ilace_fill_skip && gpu_unai.ilace_mask) && nz_band_y1 - nz_band_y0 < 512 &&
+              y0 >= 0 && y0 + h0 <= 512) {	// rows in two bands: this core's part at once
+            s32 a = y0 > nz_band_y0 ? y0 : nz_band_y0, b = y0 + h0 < nz_band_y1 ? y0 + h0 : nz_band_y1;
+            int whole = 1;
+            for (y = a; y < b; y++) if (nz_row_skip[y]) { whole = 0; break; }
+            if (whole) {
+              if (b > a) { packet.S2[3] = a; packet.S2[5] = b - a; gpuClearImage(packet); }
+              break;
+            }
+          }
           for (y = y0; y < y0 + h0; y++) {
             if (nz_ilace_fill_skip && ((y ^ nz_ilace_parity) & gpu_unai.ilace_mask)) continue;
             if (nz_row_skip && nz_row_skip[y & 511]) continue;
@@ -780,8 +798,9 @@ static int nz_sim_on(void)
     const char *e = getenv("NZ_AVP_SIM");
     nz_sim = e && atoi(e) > 0 ? atoi(e) : 0;
     if (nz_sim) {
+      const char *band = getenv("NZ_AVP_SIM_BAND");	// rows above this one: the AVP's
       for (int y = 0; y < 512; y++) {
-        int av = (y % 12) < nz_sim;
+        int av = band ? y < atoi(band) : (y % 12) < nz_sim;
         nz_sim_skip[0][y] = av;		// main core skips the AVP's rows
         nz_sim_skip[1][y] = !av;
       }
@@ -790,6 +809,7 @@ static int nz_sim_on(void)
       nz_sim_state = gpu_unai;
       gpu_unai = keep;
       nz_row_skip = nz_sim_skip[0];
+      nz_band_from_skip();
       fprintf(stderr, "NZ_AVP_SIM: AVP rows %d/12 simulated on this core\n", nz_sim);
     }
   }
@@ -804,10 +824,12 @@ static void nz_sim_run(unsigned int *p, int n)
   memcpy(ex, gpu.ex_regs, sizeof ex);
   gpu_unai = nz_sim_state;
   nz_row_skip = nz_sim_skip[1];
+  nz_band_from_skip();
   do_cmd_list_core(p, n, &dummy);
   nz_sim_state = gpu_unai;
   gpu_unai = keep;
   nz_row_skip = nz_sim_skip[0];
+  nz_band_from_skip();
   memcpy(gpu.ex_regs, ex, sizeof ex);
 }
 
@@ -823,11 +845,16 @@ int do_cmd_list(unsigned int *list, int list_len, int *last_cmd)
     if (nz_avp_barrier_at(p, end - p)) {
       if (!sim) nz_avp_barrier_begin();
       unsigned char *own = nz_row_skip;
+      int b0 = nz_band_y0, b1 = nz_band_y1;
       nz_row_skip = NULL;
+      nz_band_y0 = 0; nz_band_y1 = 512;		// all rows: the clip area as the game set it
+      NZ_AREA_Y(nz_area_y0, nz_area_y1);
       nz_one_cmd = 1;
       int n = do_cmd_list_core(p, end - p, &cmd);
       nz_one_cmd = 0;
       nz_row_skip = own;
+      nz_band_y0 = b0; nz_band_y1 = b1;
+      NZ_AREA_Y(nz_area_y0, nz_area_y1);
       if (n == 0) break;		// incomplete
       if (!sim) nz_avp_written(c, p);
       p += n;
@@ -877,6 +904,23 @@ void renderer_set_interlace(int enable, int is_odd)
 
 int nz_ilace_parity, nz_ilace_fill_skip;
 unsigned char *nz_row_skip;
+#ifdef NZ_ROW_SPLIT
+int nz_band_y0 = 0, nz_band_y1 = 512, nz_area_y0 = 0, nz_area_y1 = 512;
+
+// The band of rows that holds all of this core's rows (by nz_row_skip), and the clip area cut to it
+void nz_band_from_skip(void)
+{
+  int y0 = 0, y1 = 512;
+  if (nz_row_skip) {
+    y0 = 512; y1 = 0;
+    for (int y = 0; y < 512; y++)
+      if (!nz_row_skip[y]) { if (y < y0) y0 = y; y1 = y + 1; }
+    if (y0 >= y1) y0 = y1 = 0;
+  }
+  nz_band_y0 = y0; nz_band_y1 = y1;
+  NZ_AREA_Y(nz_area_y0, nz_area_y1);
+}
+#endif
 unsigned int *nz_trace, *nz_trace_buf, nz_trace_n, nz_gt_count, nz_trace_target;
 
 

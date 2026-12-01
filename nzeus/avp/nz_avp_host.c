@@ -23,6 +23,9 @@
 #include <unistd.h>
 #include "nz_avp.h"
 
+extern unsigned char *nz_row_skip;	/* gpu_unai: this core's rows */
+void nz_band_from_skip(void);
+
 #include <pthread.h>
 
 /* gpubench layout (2 MiB): VRAM front page + VRAM, image, ctl, ring */
@@ -46,16 +49,27 @@ static uint32_t ring_words, head_gen, head_idx;
 static uint8_t *vram_va;		/* cached MCPU view of VRAM (VRAM_BYTES) */
 static uint32_t vram_phys;
 static uint32_t phys_base, orig280[4], r9c, r3b0;
-static double wait_s;
+/* No floating point on the hot path: the kernel runs without the FPU (nofpu), so every FP
+ * instruction traps and is emulated, and a function that keeps a double in FP registers saves
+ * and restores them on each call. With LTO this code is inlined into the GPU command loop. */
+static uint64_t wait_ns;
+static unsigned scpu_khz2 = 399600;	/* SCPU Count rate in kHz (the core clock / 2) */
 static unsigned long waits, barriers;
+static uint64_t last_wait_ns;		/* the last nz_avp_wait_idle (0: the SCPU was idle) */
+/* NZ_AVP_BAND=1: the SCPU draws the rows above the border, the MCPU the rows below; the border
+ * moves after each frame by how long the MCPU waited for the SCPU at the frame end. */
+static int band, border;
+static unsigned char mcpu_skip[512];
+static uint64_t border_sum;
+static unsigned long border_frames;
 
 int nz_avp_on(void) { return on; }
 
-static double now(void)
+static uint64_t now(void)
 {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec + ts.tv_nsec * 1e-9;
+	return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
 /* synci writes a data cache line back (and drops the instruction cache line): user mode */
@@ -71,16 +85,18 @@ void nz_avp_wait_idle(void)
 {
 	if (!on) return;
 	uint32_t h = head_gen << 20 | head_idx;
+	last_wait_ns = 0;
 	if (ctl->done == h) return;
 	ctl->want = h;
-	double t0 = now();
+	uint64_t t0 = now();
 	while (ctl->done != h) {
 		if (ctl->magic != NZ_AVP_MAGIC || ctl->state != 1) {
 			fprintf(stderr, "nz_avp: SCPU stopped (state %u)\n", ctl->state);
 			abort();
 		}
 	}
-	wait_s += now() - t0;
+	last_wait_ns = now() - t0;
+	wait_ns += last_wait_ns;
 	waits++;
 }
 
@@ -127,6 +143,35 @@ void nz_avp_rows_written(int y, int h)
 	__asm__ volatile("sync" ::: "memory");
 }
 
+/* NZ_AVP_BAND: after the frame-end wait (both cores idle, MCPU cache just dropped) move the
+ * border by a couple of rows: towards the MCPU when it waited for the SCPU, towards the SCPU
+ * when the SCPU was already done. The steps are small and the same both ways, so the border
+ * settles where the two bands take about as long (a big step on one rare long wait pushed it
+ * far off: Tekken 3 ended with 44% of the rows on the SCPU and the MCPU as the bottleneck). */
+void nz_avp_frame_done(void)
+{
+	if (!on || !band) return;
+	int b = border;
+	if (last_wait_ns > 1000000) b -= 4;
+	else if (last_wait_ns > 100000) b -= 2;
+	else b += 2;
+	if (b < 40) b = 40;
+	if (b > 500) b = 500;
+	border_sum += (uint64_t)b; border_frames++;
+	if (b == border) return;
+	int lo = b < border ? b : border, hi = b < border ? border : b;
+	for (int y = lo; y < hi; y++) {
+		int scpu = y < b;
+		ctl->row_skip[y] = !scpu;
+		mcpu_skip[y] = scpu;
+	}
+	border = b;
+	__sync_synchronize();
+	ctl->skip_gen++;
+	__sync_synchronize();
+	nz_band_from_skip();
+}
+
 static void stop_scpu(void)
 {
 	if (!regs) return;
@@ -151,9 +196,13 @@ void nz_avp_shutdown(void)
 {
 	if (!on) return;
 	nz_avp_wait_idle();
-	fprintf(stderr, "nz_avp: SCPU busy %.1f ms over %u batches (%u words), %u cache drops; "
-		"MCPU waited %.1f ms in %lu waits, %lu barrier writebacks\n",
-		((uint64_t)ctl->busy_hi << 32 | ctl->busy) / 399.6e3, ctl->batches, ctl->words, ctl->invals, wait_s * 1e3, waits, barriers);
+	fprintf(stderr, "nz_avp: SCPU busy %llu ms over %u batches (%u words), %u cache drops; "
+		"MCPU waited %llu ms in %lu waits, %lu barrier writebacks\n",
+		(unsigned long long)(((uint64_t)ctl->busy_hi << 32 | ctl->busy) / scpu_khz2), ctl->batches, ctl->words,
+		ctl->invals, (unsigned long long)(wait_ns / 1000000u), waits, barriers);
+	if (band && border_frames)
+		fprintf(stderr, "nz_avp: band border average row %llu, last %d\n",
+			(unsigned long long)(border_sum / border_frames), border);
 	ctl->cmd = NZ_AVP_STOP;
 	usleep(2000);
 	stop_scpu();
@@ -182,8 +231,9 @@ static void *heartbeat(void *arg)
 void nz_avp_print_stats(void)
 {
 	if (!on) return;
-	fprintf(stderr, "nz_avp: SCPU busy %.1f ms, %u batches, %u words; MCPU waited %.1f ms (%lu)\n",
-		((uint64_t)ctl->busy_hi << 32 | ctl->busy) / 399.6e3, ctl->batches, ctl->words, wait_s * 1e3, waits);
+	fprintf(stderr, "nz_avp: SCPU busy %llu ms, %u batches, %u words; MCPU waited %llu ms (%lu)\n",
+		(unsigned long long)(((uint64_t)ctl->busy_hi << 32 | ctl->busy) / scpu_khz2), ctl->batches, ctl->words,
+		(unsigned long long)(wait_ns / 1000000u), waits);
 }
 
 /* A physically contiguous, 64 KiB aligned run of REGION bytes among locked anonymous pages.
@@ -308,10 +358,10 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	memset((void *)ctl, 0, 4096);
 	extern unsigned char gpu_unai_config_ext[] __asm__("gpu_unai_config_ext");
 	memcpy((void *)ctl->config, gpu_unai_config_ext, sizeof ctl->config);
-	static unsigned char mcpu_skip[512];
-	extern unsigned char *nz_row_skip;
+	band = getenv("NZ_AVP_BAND") && atoi(getenv("NZ_AVP_BAND")) > 0;
+	border = 2 + 480 * share / 12;		/* Tekken 3 shows rows 2..481 */
 	for (int y = 0; y < 512; y++) {
-		int scpu = (y % 12) < share;
+		int scpu = band ? y < border : (y % 12) < share;
 		ctl->row_skip[y] = !scpu;
 		mcpu_skip[y] = scpu;
 	}
@@ -336,12 +386,16 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	if (pthread_create(&hb, NULL, heartbeat, NULL)) { fprintf(stderr, "nz_avp: no heartbeat thread\n"); return NULL; }
 	pthread_detach(hb);
 
-	unsigned pll = 332;	/* 799.2 MHz; NZ_AVP_MHZ (experiment): M = (MHz * 10 - 24) / 24 */
+	/* SCPU clock: PLL M = (MHz * 10 - 24) / 24. The vendor runs it at 800 MHz (M 332); 900 MHz
+	 * (M 374) measured stable and faster (Tekken 3: 9/12 rows 58.75 fps against 55.85).
+	 * NZ_AVP_MHZ=600..1000 asks for another clock. The old one comes back when the SCPU stops. */
+	unsigned pll = 374;
 	{
 		const char *e = getenv("NZ_AVP_MHZ");
 		int mhz = e ? atoi(e) : 0;
 		if (mhz >= 600 && mhz <= 1000) pll = (unsigned)(mhz * 10 - 24) / 24;
-		if (e) fprintf(stderr, "nz_avp: SCPU PLL M=%u, %.1f MHz\n", pll, (pll * 24 + 24) / 10.0);
+		if (e) fprintf(stderr, "nz_avp: SCPU PLL M=%u, %u MHz\n", pll, (pll * 24 + 24) / 10);
+		scpu_khz2 = (pll * 24 + 24) * 50;	/* MHz * 1000 / 2 */
 	}
 	R(0x3b0) = 0x80000000u | (pll << 16) | (r3b0 & 0xffff);
 	__sync_synchronize(); usleep(5000);
@@ -365,6 +419,7 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	}
 	on = 1;
 	nz_row_skip = mcpu_skip;
+	nz_band_from_skip();
 	fprintf(stderr, "nz_avp: region %08x, VRAM %08x, SCPU draws %d/12 rows, image %u bytes, %u relocations\n",
 		phys_base, vram_k0 & 0x1fffffff, share, hdr[2], hdr[3]);
 	return vram_va;

@@ -455,6 +455,8 @@ static void vout_copy_now(SDL_Surface *s)
 }
 
 static int flip_real(SDL_Surface *s);
+void nz_vout_settle(void);
+extern int nz_vout_pending;	/* gpulib: call nz_vout_settle before VRAM changes */
 
 static volatile int menu_wanted, audio_paused;
 static int cur_vol = -1;
@@ -498,6 +500,7 @@ void nz_gpurec_frame(void);	/* gpurec.c */
 
 int SDL_Flip(SDL_Surface *s)
 {
+	nz_vout_settle();			/* a picture still waiting (nothing drawn since) */
 	finish_training_if_requested();
 	long long t;
 
@@ -516,6 +519,35 @@ int SDL_Flip(SDL_Surface *s)
 	st_flips++;
 	stats();
 	return r;
+}
+
+/* Asynchronous still copy (NZ_ASYNC_FLIP=1): the GE copies the picture out of VRAM while the
+ * emulator goes on with the next frame's game logic; the copy is waited for, and the stretch
+ * onto the screen started, only when the emulator is about to change VRAM (nz_vout_settle,
+ * called by gpulib before any drawing command, VRAM transfer or save state). */
+static struct { int on; unsigned w, h, n; HwGeOverlay ov[HW_GE_OVL_SLOTS]; } pend;
+static long long st_settle_ns;
+static unsigned long st_settles;
+
+static int async_flip(void)
+{
+	static int on = -1;
+	if (on < 0) on = getenv("NZ_ASYNC_FLIP") && atoi(getenv("NZ_ASYNC_FLIP")) > 0;
+	return on;
+}
+
+void nz_vout_settle(void)
+{
+	if (!pend.on) return;
+	pend.on = 0;
+	nz_vout_pending = 0;
+	long long t = mono_ns();
+	hw_ge_wait();				/* the copy: VRAM may change from now on */
+	st_settle_ns += mono_ns() - t;
+	st_settles++;
+	hw_ge_src_bgr555(0);			/* the still copy is RGB565 */
+	hw_ge_stretch_with(pend.w, pend.h, pend.w, 0, 0, SCR_W, SCR_H, pend.ov, pend.n);
+	hw_ge_src_bgr555(1);
 }
 
 static int flip_real(SDL_Surface *s)
@@ -555,6 +587,14 @@ static int flip_real(SDL_Surface *s)
 			unsigned h = dbl ? direct.h / 2 : direct.h;
 
 			hw_ge_buffer_sync(direct.offs * 2, ((direct.h - 1) * VS + direct.w) * 2);
+			if (async_flip() && !menu_active &&
+			    !hw_ge_copy_from_buffer_async(direct.offs * 2, direct.w, h, dbl ? 2 * VS : VS)) {
+				pend.w = direct.w; pend.h = h; pend.n = n;	/* the stretch: nz_vout_settle */
+				memcpy(pend.ov, ov, sizeof ov);
+				pend.on = 1;
+				nz_vout_pending = 1;
+				return 0;
+			}
 			if (!hw_ge_copy_from_buffer(direct.offs * 2, direct.w, h, dbl ? 2 * VS : VS)) {
 				hw_ge_src_bgr555(0);	/* the still copy is RGB565 */
 				hw_ge_stretch_with(direct.w, h, direct.w, 0, 0, SCR_W, SCR_H, ov, n);
@@ -623,6 +663,9 @@ void SDL_Quit(void)
 	static int done;
 	if (done) return;
 	done = 1;
+	nz_vout_settle();
+	if (st_settles) fprintf(stderr, "nz_flip: async copy waited %llu us in %lu settles\n",
+		(unsigned long long)(st_settle_ns / 1000), st_settles);
 	SDL_CloseAudio();
 	close_screen();
 }

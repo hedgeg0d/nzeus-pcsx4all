@@ -49,6 +49,7 @@ struct nz_avp_ctl {		/* uncached on both sides */
 	uint32_t trace_n;
 	uint8_t config[16];	/* gpu_unai_config_ext */
 	uint8_t row_skip[512];	/* the SCPU's rows: 1 = leave to the MCPU */
+	uint32_t skip_gen;	/* MCPU: bumped after row_skip changed (before the next head) */
 };
 
 #ifdef __cplusplus
@@ -61,6 +62,7 @@ void nz_avp_publish(const uint32_t *words, int n);
 void nz_avp_wait_idle(void);
 void nz_avp_barrier_begin(void);
 void nz_avp_rows_written(int y, int h);
+void nz_avp_frame_done(void);	/* after the frame-end wait: NZ_AVP_BAND moves the band border */
 #ifdef __cplusplus
 }
 #endif

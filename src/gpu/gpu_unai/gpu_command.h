@@ -131,7 +131,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
       // GP0(E3h) - Set Drawing Area top left (X1,Y1)
       DO_LOG(("GP0(0xE3) DrawingArea Pos(0x%x)\n", cmd_word));
       gpu_unai.DrawingArea[0] = cmd_word         & 0x3FF;
+#ifdef NZ_ROW_SPLIT
+      NZ_AREA_Y((cmd_word >> 10) & 0x3FF, nz_area_y1);
+#else
       gpu_unai.DrawingArea[1] = (cmd_word >> 10) & 0x3FF;
+#endif
     }
     break;
 
@@ -140,7 +144,11 @@ static void gpuGP0Cmd_0xEx(gpu_unai_t &gpu_unai, u32 cmd_word)
       // GP0(E4h) - Set Drawing Area bottom right (X2,Y2)
       DO_LOG(("GP0(0xE4) DrawingArea Size(0x%x)\n", cmd_word));
       gpu_unai.DrawingArea[2] = (cmd_word         & 0x3FF) + 1;
+#ifdef NZ_ROW_SPLIT
+      NZ_AREA_Y(nz_area_y0, ((cmd_word >> 10) & 0x3FF) + 1);
+#else
       gpu_unai.DrawingArea[3] = ((cmd_word >> 10) & 0x3FF) + 1;
+#endif
     }
     break;
 

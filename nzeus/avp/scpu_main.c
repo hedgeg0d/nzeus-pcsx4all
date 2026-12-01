@@ -8,6 +8,7 @@
 
 struct psx_gpu gpu;
 extern unsigned char *nz_row_skip;
+void nz_band_from_skip(void);
 extern unsigned int *nz_trace_buf, nz_trace_target, nz_trace_n;
 int renderer_init(void);
 int do_cmd_list(unsigned int *list, int list_len, int *last_cmd);
@@ -73,6 +74,8 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 	gpu.vram = (uint16_t *)c->vram;
 	renderer_init();
 	nz_row_skip = row_skip;
+	nz_band_from_skip();
+	uint32_t skip_gen = c->skip_gen;
 	nz_trace_target = c->trace_target;
 	nz_trace_buf = (unsigned int *)((uintptr_t)c + 0x800);
 
@@ -157,6 +160,13 @@ void scpu_main(volatile struct nz_avp_ctl *c)
 			epoch = e;
 			dcache_drop_all();
 			c->invals++;
+		}
+		if (c->skip_gen != skip_gen) {	/* the rows changed hands (NZ_AVP_BAND, between frames) */
+			skip_gen = c->skip_gen;
+			for (i = 0; i < 512; i++)
+				row_skip[i] = c->row_skip[i];
+			nz_band_from_skip();
+			dcache_drop_all();	/* lines of rows that were the MCPU's may be stale */
 		}
 		dcache_drop(ring + tail, (idx - tail) * 4);
 		uint32_t t0 = count();

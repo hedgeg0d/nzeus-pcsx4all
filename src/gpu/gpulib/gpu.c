@@ -26,6 +26,9 @@
 #ifdef GPU_UNAI
 #include "gpu/gpu_unai/gpulib_if.h"  // To get config struct definition
 #endif
+#ifdef NZ_AVP_SPLIT
+#include "nz_avp.h"
+#endif
 
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
 #ifdef __GNUC__
@@ -564,9 +567,16 @@ static noinline int do_cmd_list_skip(uint32_t *data, int count, int *last_cmd)
   return pos;
 }
 
+// NZEUS: the frontend may still be copying the shown picture out of VRAM (asynchronous flip):
+//  it is waited for before anything changes VRAM. The frontend sets nz_vout_pending.
+int nz_vout_pending;
+void __attribute__((weak)) nz_vout_settle(void) { nz_vout_pending = 0; }
+
 static noinline int do_cmd_buffer(uint32_t *data, int count)
 {
   int cmd, pos;
+  if (unlikely(nz_vout_pending))
+    nz_vout_settle();
   uint32_t old_e3 = gpu.ex_regs[3];
   int vram_dirty = 0;
 
@@ -759,6 +769,8 @@ uint32_t GPU_readStatus(void)
 long GPU_freeze(uint32_t type, GPUFreeze_t *freeze)
 {
   int i;
+  if (nz_vout_pending)
+    nz_vout_settle();
 
   switch (type)
   {
@@ -798,6 +810,9 @@ void GPU_updateLace(void)
   if (gpu.cmd_len > 0)
     flush_cmd_buffer();
   renderer_flush_queues();
+#ifdef NZ_AVP_SPLIT
+  nz_avp_frame_done();
+#endif
 
   if (gpu.status.blanking)
   {
