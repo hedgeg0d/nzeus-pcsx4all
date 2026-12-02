@@ -88,6 +88,8 @@ static int ls_on = -1;
 static unsigned long ls_frames, ls_slow, ls_late, ls_resets, ls_hist[41];
 static int ls_min_diff = 1 << 30, ls_max_work;
 static struct timeval ls_wake;
+int nz_limit_last_work;
+unsigned long long nz_limit_slept_us;	/* the frame limiter's sleeps (NZ_AVP_BAND=2 leaves them out) */
 static unsigned ls_slow_frame[512], ls_slow_us[512];
 
 static void ls_print(void)
@@ -115,6 +117,7 @@ void pl_frame_limit(void)
   }
   if (ls_on && ls_wake.tv_sec) {
     int work = tvdiff(now, ls_wake), ms = work / 1000;
+    nz_limit_last_work = work;
     ls_frames++;
     if (work > pl_data.frame_interval) {
       if (ls_slow < 512) { ls_slow_frame[ls_slow] = ls_frames; ls_slow_us[ls_slow] = work; }
@@ -182,7 +185,10 @@ void pl_frame_limit(void)
 
   if ((Config.FrameLimit && !use_speedup) && (diff > pl_data.frame_interval))
   {
+    struct timeval woke;
     usleep(diff - pl_data.frame_interval);
+    gettimeofday(&woke, 0);
+    nz_limit_slept_us += tvdiff(woke, now);
   }
   if (ls_on) {
     if (diff < 0) ls_late++;

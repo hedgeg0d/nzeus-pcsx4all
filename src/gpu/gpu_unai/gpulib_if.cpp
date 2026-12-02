@@ -873,7 +873,9 @@ static int nz_avp_dispatch(unsigned int *list, int list_len, int *last_cmd)
       break;
     }
     if (!sim) nz_avp_publish(p, q - p);
+    uint64_t t0 = nz_draw_time ? nz_avp_now() : 0;
     int n = do_cmd_list_core(p, q - p, &cmd);
+    if (nz_draw_time) nz_mcpu_draw_ns += nz_avp_now() - t0;
     if (sim) nz_sim_run(p, q - p);
     p += n;
   }

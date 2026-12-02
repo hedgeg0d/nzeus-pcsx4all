@@ -62,10 +62,12 @@ static int band, border;
 static unsigned char mcpu_skip[512];
 static uint64_t border_sum;
 static unsigned long border_frames;
+static int pub_mark;			/* NZ_AVP_BAND=2: note the time of the first publish of a frame */
+static uint64_t pub_first;
 
 int nz_avp_on(void) { return on; }
 
-static uint64_t now(void)
+uint64_t nz_avp_now(void)
 {
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -88,14 +90,14 @@ void nz_avp_wait_idle(void)
 	last_wait_ns = 0;
 	if (ctl->done == h) return;
 	ctl->want = h;
-	uint64_t t0 = now();
+	uint64_t t0 = nz_avp_now();
 	while (ctl->done != h) {
 		if (ctl->magic != NZ_AVP_MAGIC || ctl->state != 1) {
 			fprintf(stderr, "nz_avp: SCPU stopped (state %u)\n", ctl->state);
 			abort();
 		}
 	}
-	last_wait_ns = now() - t0;
+	last_wait_ns = nz_avp_now() - t0;
 	wait_ns += last_wait_ns;
 	waits++;
 }
@@ -109,6 +111,7 @@ void nz_avp_publish(const uint32_t *w, int n)
 		head_gen = (head_gen + 1) & 0xfff;
 		head_idx = 0;
 	}
+	if (__builtin_expect(pub_mark, 0)) { pub_mark = 0; pub_first = nz_avp_now(); }
 	memcpy(ring + head_idx, w, n * 4);
 	writeback(ring + head_idx, n * 4);
 	head_idx += n;
@@ -148,13 +151,94 @@ void nz_avp_rows_written(int y, int h)
  * when the SCPU was already done. The steps are small and the same both ways, so the border
  * settles where the two bands take about as long (a big step on one rare long wait pushed it
  * far off: Tekken 3 ended with 44% of the rows on the SCPU and the MCPU as the bottleneck). */
+int nz_flog, nz_draw_time;
+extern unsigned long long nz_limit_slept_us __attribute__((weak));
+uint64_t nz_mcpu_draw_ns;
+extern int nz_limit_last_work __attribute__((weak));		/* plugin_lib (NZ_LIMIT_STATS): the last frame's work, us */
+static struct flog { uint16_t mcpu, scpu, wait, border, work; } *flog;
+static unsigned flog_n, flog_cap;
+static uint64_t flog_busy;
+
+static void flog_frame(void)
+{
+	uint64_t busy = (uint64_t)ctl->busy_hi << 32 | ctl->busy;
+	if (flog_n < flog_cap) {
+		struct flog *f = &flog[flog_n++];
+		uint64_t sc = (busy - flog_busy) * 1000u / scpu_khz2;	/* us */
+		f->mcpu = nz_mcpu_draw_ns / 1000u > 65535 ? 65535 : nz_mcpu_draw_ns / 1000u;
+		f->scpu = sc > 65535 ? 65535 : sc;
+		f->wait = last_wait_ns / 1000u > 65535 ? 65535 : last_wait_ns / 1000u;
+		f->border = border;
+		int w = &nz_limit_last_work ? nz_limit_last_work : 0;
+		f->work = w > 65535 ? 65535 : w;
+	}
+	flog_busy = busy;
+}
+
+/* NZ_AVP_BAND=2: the border from what each core did this frame. The SCPU's path through a frame is
+ * the lead (from the frame start to the first words it gets: in Tekken 3 the picture copy, while
+ * the drawing is noted down) plus its drawing S. When the MCPU waited for it at the frame end,
+ * the border moves up by as many rows as that wait is worth (cs + cm per row moved: the SCPU
+ * gives a row away, the MCPU takes it); when the SCPU's path left room, it moves down by half
+ * of what the room is worth. (NZ_AVP_BAND=1 moved 2-4 rows a frame by whether the MCPU waited:
+ * with the frame limiter on it never waits in light scenes, the border crept to the bottom, and
+ * the next heavy scene left nearly all rows to the SCPU for dozens of frames.) */
+static void flog_write(void)
+{
+	FILE *f = fopen(getenv("NZ_AVP_FLOG"), "w");
+	if (!f) return;
+	fprintf(f, "frame mcpu_us scpu_us wait_us border work_us\n");
+	for (unsigned i = 0; i < flog_n; i++)
+		fprintf(f, "%u %u %u %u %u %u\n", i, flog[i].mcpu, flog[i].scpu, flog[i].wait, flog[i].border, flog[i].work);
+	fclose(f);
+}
+
+static int border_measured(int b)
+{
+	static uint64_t t_prev, busy_prev, slept_prev;
+	uint64_t t = nz_avp_now(), busy = (uint64_t)ctl->busy_hi << 32 | ctl->busy;
+	uint64_t slept = &nz_limit_slept_us ? nz_limit_slept_us : 0;
+	int64_t wall = t_prev ? (int64_t)(t - t_prev) : 0;
+	int64_t S = (int64_t)((busy - busy_prev) * 1000000u / scpu_khz2);
+	int64_t M = (int64_t)nz_mcpu_draw_ns;
+	int64_t lead = pub_first > t_prev ? (int64_t)(pub_first - t_prev) : 0;
+	int64_t dur = wall - (int64_t)(slept - slept_prev) * 1000;	/* the frame without limiter sleeps */
+	int64_t W = (int64_t)last_wait_ns;
+	int first = !t_prev;
+	t_prev = t; busy_prev = busy; slept_prev = slept;
+	pub_mark = 1; pub_first = 0;
+	if (first || S + M < 500000) return b;		/* first frame, or hardly any drawing */
+	int rs = b - 2, rm = 482 - b;
+	if (rs < 8) rs = 8;
+	if (rm < 8) rm = 8;
+	int64_t cs = S / rs, cm = M / rm;
+	if (cm < cs / 4) cm = cs / 4;
+	if (cs < cm / 4) cs = cm / 4;
+	if (cs + cm <= 0) return b;
+	int step;
+	if (W > 100000)
+		step = -(int)(W / (cs + cm) / 2);	/* the full step overshot: the next frame was the MCPU's */
+	else {
+		int64_t room = dur - lead - S - 500000;	/* keep half a millisecond */
+		step = room > 0 ? (int)(room / (cs + cm) / 2) : 0;
+		if (step > 16) step = 16;
+	}
+	if (step < -64) step = -64;
+	return b + step;
+}
+
 void nz_avp_frame_done(void)
 {
-	if (!on || !band) return;
+	if (!on) return;
+	if (nz_flog) flog_frame();
+	if (!band) { nz_mcpu_draw_ns = 0; return; }
 	int b = border;
-	if (last_wait_ns > 1000000) b -= 4;
+	if (band == 2)
+		b = border_measured(b);
+	else if (last_wait_ns > 1000000) b -= 4;
 	else if (last_wait_ns > 100000) b -= 2;
 	else b += 2;
+	nz_mcpu_draw_ns = 0;
 	if (b < 40) b = 40;
 	if (b > 500) b = 500;
 	border_sum += (uint64_t)b; border_frames++;
@@ -200,6 +284,7 @@ void nz_avp_shutdown(void)
 		"MCPU waited %llu ms in %lu waits, %lu barrier writebacks\n",
 		(unsigned long long)(((uint64_t)ctl->busy_hi << 32 | ctl->busy) / scpu_khz2), ctl->batches, ctl->words,
 		ctl->invals, (unsigned long long)(wait_ns / 1000000u), waits, barriers);
+	if (nz_flog) flog_write();
 	if (band && border_frames)
 		fprintf(stderr, "nz_avp: band border average row %llu, last %d\n",
 			(unsigned long long)(border_sum / border_frames), border);
@@ -358,7 +443,15 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	memset((void *)ctl, 0, 4096);
 	extern unsigned char gpu_unai_config_ext[] __asm__("gpu_unai_config_ext");
 	memcpy((void *)ctl->config, gpu_unai_config_ext, sizeof ctl->config);
-	band = getenv("NZ_AVP_BAND") && atoi(getenv("NZ_AVP_BAND")) > 0;
+	band = getenv("NZ_AVP_BAND") ? atoi(getenv("NZ_AVP_BAND")) : 0;
+	if (band < 0) band = 0;
+	nz_draw_time = band == 2;
+	if (getenv("NZ_AVP_FLOG")) {
+		flog_cap = 20000;
+		flog = calloc(flog_cap, sizeof *flog);
+		nz_flog = flog != NULL;
+		nz_draw_time |= nz_flog;
+	}
 	border = 2 + 480 * share / 12;		/* Tekken 3 shows rows 2..481 */
 	for (int y = 0; y < 512; y++) {
 		int scpu = band ? y < border : (y % 12) < share;

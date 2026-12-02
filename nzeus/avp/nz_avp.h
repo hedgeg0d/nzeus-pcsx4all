@@ -62,7 +62,11 @@ void nz_avp_publish(const uint32_t *words, int n);
 void nz_avp_wait_idle(void);
 void nz_avp_barrier_begin(void);
 void nz_avp_rows_written(int y, int h);
-void nz_avp_frame_done(void);	/* after the frame-end wait: NZ_AVP_BAND moves the band border */
+void nz_avp_frame_done(void);
+/* NZ_AVP_FLOG=file: per-frame log (MCPU drawing time, SCPU busy, frame-end wait, border, frame work) */
+extern int nz_flog, nz_draw_time;
+extern uint64_t nz_mcpu_draw_ns;
+uint64_t nz_avp_now(void);	/* after the frame-end wait: NZ_AVP_BAND moves the band border */
 #ifdef __cplusplus
 }
 #endif
