@@ -82,12 +82,47 @@ static void pl_frameskip_prepare(s8 frameskip)
 }
 
 /* called on every vsync */
+/* NZ_LIMIT_STATS=1: per emulated frame, how long the work took (from the limiter's wake-up to
+ * the next call) and how far the schedule slipped; printed at exit. Integer only (nofpu kernel). */
+static int ls_on = -1;
+static unsigned long ls_frames, ls_slow, ls_late, ls_resets, ls_hist[41];
+static int ls_min_diff = 1 << 30, ls_max_work;
+static struct timeval ls_wake;
+static unsigned ls_slow_frame[512], ls_slow_us[512];
+
+static void ls_print(void)
+{
+  int i;
+  fprintf(stderr, "nz_limit: %lu frames, %lu took over one frame interval (max %d us), %lu behind the schedule "
+          "(worst slack %d us), %lu schedule resets\nnz_limit: work ms:", ls_frames, ls_slow, ls_max_work,
+          ls_late, ls_min_diff, ls_resets);
+  for (i = 10; i <= 40; i++)
+    if (ls_hist[i]) fprintf(stderr, " %d%s:%lu", i, i == 40 ? "+" : "", ls_hist[i]);
+  fprintf(stderr, "\n");
+  for (i = 0; i < (int)ls_slow && i < 512; i++)
+    fprintf(stderr, "nz_limit_slow %u %u\n", ls_slow_frame[i], ls_slow_us[i]);
+}
+
 void pl_frame_limit(void)
 {
   struct timeval now;
   int diff, usadj;
 
   gettimeofday(&now, 0);
+  if (ls_on < 0) {
+    ls_on = getenv("NZ_LIMIT_STATS") != NULL;
+    if (ls_on) atexit(ls_print);
+  }
+  if (ls_on && ls_wake.tv_sec) {
+    int work = tvdiff(now, ls_wake), ms = work / 1000;
+    ls_frames++;
+    if (work > pl_data.frame_interval) {
+      if (ls_slow < 512) { ls_slow_frame[ls_slow] = ls_frames; ls_slow_us[ls_slow] = work; }
+      ls_slow++;
+    }
+    if (work > ls_max_work) ls_max_work = work;
+    ls_hist[ms > 40 ? 40 : ms]++;
+  }
 
 #ifdef USE_GPULIB
   GPU_getScreenInfo(&pl_data.sinfo);
@@ -135,6 +170,7 @@ void pl_frame_limit(void)
       diff < -MAX_LAG_FRAMES * pl_data.frame_interval)
   {
     //printf("pl_frame_limit reset, diff=%d, iv %d\n", diff, frame_interval);
+    ls_resets++;
     pl_data.tv_expect = now;
     diff = 0;
     // try to align with vsync
@@ -147,6 +183,11 @@ void pl_frame_limit(void)
   if ((Config.FrameLimit && !use_speedup) && (diff > pl_data.frame_interval))
   {
     usleep(diff - pl_data.frame_interval);
+  }
+  if (ls_on) {
+    if (diff < 0) ls_late++;
+    if (diff < ls_min_diff) ls_min_diff = diff;
+    gettimeofday(&ls_wake, 0);
   }
 
   if (diff < -pl_data.frame_interval)
