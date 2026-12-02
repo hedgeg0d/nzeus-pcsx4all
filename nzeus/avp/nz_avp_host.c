@@ -256,6 +256,29 @@ void nz_avp_frame_done(void)
 	nz_band_from_skip();
 }
 
+/* The region's pages are locked, but locked pages may still be moved by memory compaction
+ * (vm.compact_unevictable_allowed = 1, the default; kcompactd compacts proactively): the SCPU
+ * would go on using the old physical pages, which Linux gives to others (the ctl block
+ * overwritten, the SCPU drawing into foreign memory). So compaction leaves locked pages alone
+ * while the SCPU runs; the old setting comes back when it stops. */
+static char compact_old = 0;			/* '0' or '1' while changed */
+
+static void compact_locked(int allow)
+{
+	int fd = open("/proc/sys/vm/compact_unevictable_allowed", allow ? O_WRONLY : O_RDWR);
+	char c;
+
+	if (fd < 0) return;
+	if (!allow) {
+		if (read(fd, &c, 1) == 1 && (c == '0' || c == '1') && lseek(fd, 0, SEEK_SET) == 0 &&
+		    write(fd, "0", 1) == 1)
+			compact_old = c;
+	} else if (compact_old) {
+		if (write(fd, &compact_old, 1) == 1) compact_old = 0;
+	}
+	close(fd);
+}
+
 static void stop_scpu(void)
 {
 	if (!regs) return;
@@ -266,6 +289,7 @@ static void stop_scpu(void)
 	R(0x3b0) = r3b0;
 	for (int i = 0; i < 4; i++) R(0x280 + 4 * i) = orig280[i];
 	__sync_synchronize();
+	compact_locked(1);			/* (open/write: signal-safe) */
 }
 
 /* Signal-safe MMIO cleanup for frontends which install their own fatal handlers after setup. */
@@ -395,7 +419,8 @@ static void *avp_start(const char *image, int share, const struct layout *lay, u
 	for (int i = 0; i < 4; i++) orig280[i] = R(0x280 + 4 * i);
 	r9c = R(0x9c); r3b0 = R(0x3b0);
 
-	if (!find_region(lay->region, &phys_base)) { regs = NULL; return NULL; }
+	compact_locked(0);			/* before the region is found: it must not move */
+	if (!find_region(lay->region, &phys_base)) { regs = NULL; compact_locked(1); return NULL; }
 	uint32_t k0 = 0x80000000u | phys_base, vram_k0;
 	if (vram_ext) {
 		vram_va = vram_ext;
