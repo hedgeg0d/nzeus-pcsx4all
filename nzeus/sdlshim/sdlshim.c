@@ -482,8 +482,8 @@ static void pacing_apply(void)
 	vs_lead_us = e ? atoi(e) : vs_queue ? -3000 : 3400;
 }
 
-/* At the start: NZ_VSYNC (0 timer, 1 vsync, 2 queue; tests) or the saved choice, else the
- * frame limiter's own setting (pcsx4all.cfg, -noframelimit). */
+/* At the start: NZ_VSYNC (0 timer, 1 vsync, 2 queue; tests) or the saved choice, else queue
+ * (timer without vsync), or off when the frame limiter is off (pcsx4all.cfg, -noframelimit). */
 static void pacing_init(void)
 {
 	const char *e = getenv("NZ_VSYNC");
@@ -493,7 +493,7 @@ static void pacing_init(void)
 	else if (cfg_pacing >= 0)
 		pacing = cfg_pacing;
 	else
-		pacing = Config.FrameLimit ? PACE_TIMER : PACE_OFF;
+		pacing = Config.FrameLimit ? PACE_QUEUE : PACE_OFF;
 	pacing_apply();
 	fprintf(stderr, "nz_pacing: %s\n", (const char *[]){ "off", "timer", "vsync", "queue" }[pacing]);
 }
