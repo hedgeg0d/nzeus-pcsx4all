@@ -57,6 +57,7 @@ extern "C" {
 #endif
 /* MCPU side (nz_avp_host.c) */
 int nz_avp_on(void);
+int nz_avp_alive(void);
 void nz_avp_emergency_stop(void);
 void nz_avp_publish(const uint32_t *words, int n);
 void nz_avp_wait_idle(void);

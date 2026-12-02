@@ -67,6 +67,9 @@ static uint64_t pub_first;
 
 int nz_avp_on(void) { return on; }
 
+/* for the on-screen mark: the SCPU is ready and has not parked itself */
+int nz_avp_alive(void) { return on && ctl->magic == NZ_AVP_MAGIC && ctl->state == 1; }
+
 uint64_t nz_avp_now(void)
 {
 	struct timespec ts;

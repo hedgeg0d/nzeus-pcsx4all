@@ -626,6 +626,8 @@ static unsigned ge_buf_bytes = GE_BUF_BYTES;	/* the picture buffer the GE copies
 /* VRAM for gpulib: `size` bytes from its start, the first 1 MiB of them in
  * the GE's buffer and the rest (the last rows, with VS > 1024, and the room
  * for drawing past row 511) in ordinary memory right after it */
+static int avp_mark;				/* NZ_AVP asked: 1 the SCPU draws, -1 it did not start */
+
 void *nz_gpu_vram(size_t front, size_t size)
 {
 	const char *env = getenv("NZ_GE_DIRECT");
@@ -635,6 +637,7 @@ void *nz_gpu_vram(size_t front, size_t size)
 	/* NZ_AVP=N: the AVP draws N of every 12 rows (nzeus/avp/). VRAM then lives in our own
 	 * physically contiguous memory (any row stride), and the GE copies the picture out of it. */
 	if (getenv("NZ_AVP") && atoi(getenv("NZ_AVP")) > 0) {
+		avp_mark = -1;
 		extern void *nz_avp_setup(const char *image, int share, size_t front, size_t size);
 		extern uint32_t nz_avp_vram_phys(void);
 		const char *img = getenv("NZ_AVP_IMG") ? getenv("NZ_AVP_IMG") : "scpu-gpu.img";
@@ -643,6 +646,7 @@ void *nz_gpu_vram(size_t front, size_t size)
 			vram_ge = v;
 			ge_buf_bytes = 512 * VS * 2;
 			fprintf(stderr, "nzeus-ps1: VRAM shared with the AVP (%p, %zu bytes)\n", v, size);
+			avp_mark = 1;
 			return v;
 		}
 		fprintf(stderr, "nzeus-ps1: AVP drawing split not started\n");
@@ -724,6 +728,13 @@ static void overlays_prepare(void)
 			t[i] = 0;
 		} else
 			snprintf(t, sizeof t, "FPS %u", shown);	/* pictures put on the screen */
+#if defined(NZ_AVP_SPLIT)
+		if (avp_mark) {		/* "AVP" while the SCPU draws, "NO AVP" when it did not start or stopped */
+			extern int nz_avp_alive(void);
+			size_t l = strlen(t);
+			snprintf(t + l, sizeof t - l, avp_mark > 0 && nz_avp_alive() ? " AVP" : " NO AVP");
+		}
+#endif
 	}
 	ovl_fps = show_fps ? t : NULL;
 	ovl_vol = osd_until ? (cur_vol < 0 ? 0 : cur_vol) : -1;
