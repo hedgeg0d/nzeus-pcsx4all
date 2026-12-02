@@ -91,6 +91,8 @@ static struct timeval ls_wake;
 int nz_limit_last_work;
 unsigned long long nz_limit_slept_us;	/* the frame limiter's sleeps (NZ_AVP_BAND=2 leaves them out) */
 static unsigned ls_slow_frame[512], ls_slow_us[512];
+/* the console's player (nzeus/sdlshim, Frame pacing vsync/queue): moves the sleep onto the display's blank */
+extern int nz_vsync_sleep_us(int target_us) __attribute__((weak));
 
 static void ls_print(void)
 {
@@ -183,12 +185,16 @@ void pl_frame_limit(void)
     pl_data.tv_expect.tv_usec = usadj << 10;
   }
 
-  if ((Config.FrameLimit && !use_speedup) && (diff > pl_data.frame_interval))
+  if (Config.FrameLimit && !use_speedup)
   {
-    struct timeval woke;
-    usleep(diff - pl_data.frame_interval);
-    gettimeofday(&woke, 0);
-    nz_limit_slept_us += tvdiff(woke, now);
+    int sleep_us = diff - pl_data.frame_interval;	/* (<= 0: behind, no sleep) */
+    if (nz_vsync_sleep_us) sleep_us = nz_vsync_sleep_us(sleep_us);
+    if (sleep_us > 0) {
+      struct timeval woke;
+      usleep(sleep_us);
+      gettimeofday(&woke, 0);
+      nz_limit_slept_us += tvdiff(woke, now);
+    }
   }
   if (ls_on) {
     if (diff < 0) ls_late++;

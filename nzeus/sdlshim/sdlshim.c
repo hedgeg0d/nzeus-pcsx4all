@@ -79,6 +79,7 @@ void SDL_Delay(Uint32 ms)
 }
 
 /* ---------- screen ---------- */
+#define FB_ROOM (2u << 20)
 static int set_depth(int fd, unsigned bpp)
 {
 	struct fb_var_screeninfo var;
@@ -95,6 +96,8 @@ static int set_depth(int fd, unsigned bpp)
 
 static void ge_open(void);
 static void ge_close(void);
+static void vs_init(void);
+static void pacing_init(void);
 
 static int open_screen(void)
 {
@@ -117,10 +120,16 @@ static int open_screen(void)
 		return -1;
 	}
 	ioctl(fd, FBIOGET_FSCREENINFO, &fix);
-	p = mmap(NULL, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	/* the display driver may give more than smem_len: room for the GE's pictures (two of them:
+	 * the vsync queue); an older one refuses, then smem_len */
+	fb_size = FB_ROOM > fix.smem_len ? FB_ROOM : fix.smem_len;
+	p = mmap(NULL, fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (p == MAP_FAILED && fb_size != fix.smem_len) {
+		fb_size = fix.smem_len;
+		p = mmap(NULL, fb_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	}
 	if (p == MAP_FAILED) { perror("nzeus-ps1: mmap"); set_depth(fd, 32); close(fd); return -1; }
 	fb = p;
-	fb_size = fix.smem_len;
 	fb_fd = fd;
 	memset(fb, 0, (size_t)SCR_W * SCR_H * 2);
 	if (ioctl(fd, FBIOBLANK, FB_BLANK_UNBLANK)) perror("nzeus-ps1: unblank");
@@ -304,6 +313,12 @@ static void nz_cfg_path(char *buf, size_t n, int this_game)
 }
 
 static int cfg_ge = -1, cfg_fps = -1;
+/* Frame pacing (select menu): off = no speed limit; timer = the frame limiter alone (pictures
+ * go to the screen when ready); vsync = at the display's blank (no tearing); queue = one blank
+ * later (no tearing, and a late frame does not show; one frame more latency). vsync and queue
+ * need a kernel that tells the blank (FBIO_WAITFORVSYNC); without it: timer. */
+enum { PACE_OFF, PACE_TIMER, PACE_VSYNC, PACE_QUEUE, PACE_COUNT };
+static int pacing = PACE_TIMER, cfg_pacing = -1;
 
 static void nz_cfg_load(void)
 {
@@ -319,6 +334,7 @@ static void nz_cfg_load(void)
 	if ((f = fopen(path, "r"))) {
 		while (fscanf(f, "%31s %d", key, &v) == 2)
 			if (!strcmp(key, "LineSkip") && v >= 0 && v < IL_COUNT) ilace_mode = v;
+			else if (!strcmp(key, "Pacing") && v >= 0 && v < PACE_COUNT) cfg_pacing = v;
 			else if (!strcmp(key, "ShowFps") && !fps_env) show_fps = v != 0;
 		fclose(f);
 	}
@@ -337,7 +353,11 @@ static void nz_cfg_save(int ge_changed, int fps_changed)
 	FILE *f;
 
 	nz_cfg_path(path, sizeof path, 0);
-	if ((f = fopen(path, "w"))) { fprintf(f, "LineSkip %d\n", ilace_mode); fclose(f); }
+	if ((f = fopen(path, "w"))) {
+		fprintf(f, "LineSkip %d\n", ilace_mode);
+		if (cfg_pacing >= 0) fprintf(f, "Pacing %d\n", cfg_pacing);
+		fclose(f);
+	}
 	if (!ge_changed && !fps_changed) return;
 	if (ge_changed) cfg_ge = ge_enabled;
 	if (fps_changed) cfg_fps = show_fps;
@@ -363,6 +383,219 @@ static void ge_open(void)
 	if (getenv("NZ_SHIM_NOGE")) ge_enabled = 0;
 	if (hw_ge_open(fb_fd, fb, fb_size)) fputs("nzeus-ps1: no GE, the processor stretches\n", stderr);
 	else hw_ge_src_bgr555(1);
+	vs_init();
+	pacing_init();
+}
+
+/* ---------- vertical blank (NZ_VSYNC=1) ----------
+ * The screen is scanned out from line 1 to vtotal; the blank starts at line vend (the driver's
+ * FBIO_WAITFORVSYNC returns there). The GE stretch writes the screen about 4 times faster than
+ * the scan-out, so it shows no tear when it starts between about 3.8 ms before the blank and
+ * 1.2 ms after it (the window; a margin is kept).
+ * - The stretch of a finished picture (its copy out of VRAM done) is started only inside the
+ *   window (vs_try_present): at once if it is, else from GPU_readStatus (nz_vout_poll), the
+ *   next drawing, or the frame limiter's sleep. A newer picture before that replaces it (that
+ *   one is not shown: never a torn one).
+ * - The frame limiter (pl_frame_limit) asks nz_vsync_sleep_us for its sleep: the wake-up is moved
+ *   to the blank minus NZ_VSYNC_LEAD_US (default 3400: the copy, about 2.1 ms, comes first): the
+ *   last one not after its own target, so the game keeps the PS1 speed (59.94) and a late
+ *   frame catches up freely.
+ * The phase comes from the line counter (FBIOGET_VBLANK, once a frame) and the clock. */
+static int vs_on, vs_vend, vs_vtotal, vs_lead_us;
+static int vs_avail;				/* the blank is known: vsync and queue can be chosen */
+static int vs_queue;				/* NZ_VSYNC=2: a picture is shown one blank later (queue) */
+static long long vs_last_ws;			/* the window the last picture was started in */
+static unsigned long vs_q_single;
+static int vs_qn;				/* pictures waiting for a window (vs_q) */
+static int vs_kernel;				/* the GE driver starts the pictures at the blank */
+static unsigned vs_k_next;			/* its slot for the next queued picture */
+static long long vs_period_ns;
+static unsigned long vs_kick_early, vs_kick_ok, vs_kick_late, vs_moved, vs_free, vs_hist[19];
+static long long vs_kick_min = 1LL << 40, vs_kick_max = -(1LL << 40);
+static long long vs_ref;			/* a blank's start (mono_ns) */
+static unsigned long vs_dropped, vs_waited_sleep;
+#define VS_EARLY_US 3500			/* the window, with a margin */
+#define VS_LATE_US 1000
+static void vs_try_present(void);
+static int vs_ready(void);
+
+static int vs_line(void)
+{
+	struct fb_vblank vb;
+
+	if (fb_fd < 0 || ioctl(fb_fd, FBIOGET_VBLANK, &vb) || !(vb.flags & FB_VBLANK_HAVE_VCOUNT)) return -1;
+	return (int)vb.vcount;
+}
+
+static void vs_init(void)
+{
+	const char *e = getenv("NZ_VSYNC");
+	__u32 crtc = 0;
+	long long t[5];
+	int i, l, top = 0, vend = 1 << 30;
+
+	if (fb_fd < 0 || (e && atoi(e) < 0)) return;	/* (NZ_VSYNC=-1: not even measured) */
+	for (i = 0; i < 5; i++) {		/* the blank starts at the line a wait returns on (the lowest) */
+		if (ioctl(fb_fd, FBIO_WAITFORVSYNC, &crtc) || (l = vs_line()) < 0) {
+			fputs("nzeus-ps1: no vsync from the display driver\n", stderr);
+			return;
+		}
+		t[i] = mono_ns();
+		if (l < vend) vend = l;
+	}
+	{					/* the last line: the highest seen over three frames */
+		long long t0 = mono_ns();
+
+		while (mono_ns() - t0 < t[4] - t[1])
+			if ((l = vs_line()) > top) top = l;
+	}
+	vs_period_ns = (t[4] - t[1]) / 3;
+	if (top < 480 || top > 4096 || vend < 400 || vend > top || vs_period_ns < 14000000 || vs_period_ns > 21000000) {
+		fprintf(stderr, "nzeus-ps1: odd vsync timing (%d lines, blank at %d, %lld ns): off\n", top, vend, vs_period_ns);
+		return;
+	}
+	vs_vtotal = top;
+	vs_vend = vend;
+	vs_ref = t[4];
+	vs_avail = 1;
+	vs_kernel = hw_ge_present_ok() && !getenv("NZ_VSYNC_USER");
+	fprintf(stderr, "nz_vsync: %d lines, blank at line %d, %lld ns a frame%s\n",
+		vs_vtotal, vs_vend, vs_period_ns, vs_kernel ? ", pictures started by the GE driver" : "");
+}
+
+static void vs_flush(void);
+
+/* the pacing in effect: the frame limiter on or off, the blank used or not */
+static void pacing_apply(void)
+{
+	const char *e = getenv("NZ_VSYNC_LEAD_US");
+
+	if (pacing >= PACE_VSYNC && !vs_avail) pacing = PACE_TIMER;
+	vs_flush();				/* (a picture waiting goes to the screen) */
+	Config.FrameLimit = pacing != PACE_OFF;
+	vs_on = pacing >= PACE_VSYNC;
+	vs_queue = pacing == PACE_QUEUE;
+	/* when the frame limiter wakes, against the blank (the copy of the picture starts then):
+	 * vsync 3.4 ms before it (the copy, ~2.1 ms, then the stretch in the window); the queue 3 ms
+	 * after it (the stretch of the picture before, ~4 ms of the GE, runs in the window during
+	 * the limiter's sleep; a copy started with it would wait for it) */
+	vs_lead_us = e ? atoi(e) : vs_queue ? -3000 : 3400;
+}
+
+/* At the start: NZ_VSYNC (0 timer, 1 vsync, 2 queue; tests) or the saved choice, else the
+ * frame limiter's own setting (pcsx4all.cfg, -noframelimit). */
+static void pacing_init(void)
+{
+	const char *e = getenv("NZ_VSYNC");
+
+	if (e && atoi(e) >= 0)
+		pacing = !Config.FrameLimit ? PACE_OFF : atoi(e) >= 2 ? PACE_QUEUE : atoi(e) == 1 ? PACE_VSYNC : PACE_TIMER;
+	else if (cfg_pacing >= 0)
+		pacing = cfg_pacing;
+	else
+		pacing = Config.FrameLimit ? PACE_TIMER : PACE_OFF;
+	pacing_apply();
+	fprintf(stderr, "nz_pacing: %s\n", (const char *[]){ "off", "timer", "vsync", "queue" }[pacing]);
+}
+
+/* ns from now to the start of the next blank (0 when unknown); the phase is kept in vs_ref */
+static long long vs_to_blank(void)
+{
+	int l = vs_line();
+	long long d;
+
+	if (l < 0) return 0;
+	d = (long long)((vs_vend - l + vs_vtotal) % vs_vtotal) * vs_period_ns / vs_vtotal;
+	vs_ref = mono_ns() + d;
+	return d;
+}
+
+/* us from the last blank's start, 0..period */
+static long long vs_phase_us(long long now)
+{
+	long long d = (now - vs_ref) % vs_period_ns;
+
+	if (d < 0) d += vs_period_ns;
+	return d / 1000;
+}
+
+static int vs_in_window(long long now)
+{
+	long long d = vs_phase_us(now);
+
+	return d <= VS_LATE_US || d >= vs_period_ns / 1000 - VS_EARLY_US;
+}
+
+/* the start of the window now is in (call only inside one) */
+static long long vs_window_start(long long now)
+{
+	long long d = vs_phase_us(now), p = vs_period_ns / 1000;
+
+	return now - (d >= p - VS_EARLY_US ? d - (p - VS_EARLY_US) : d + VS_EARLY_US) * 1000;
+}
+
+/* us from now to the next window's start (0 inside one) */
+static long long vs_to_window(long long now)
+{
+	long long d = vs_phase_us(now), p = vs_period_ns / 1000;
+
+	return d <= VS_LATE_US || d >= p - VS_EARLY_US ? 0 : p - VS_EARLY_US - d;
+}
+
+/* plugin_lib's frame limiter: it wants to sleep target_us (negative: it is that late); sleep
+ * this long instead: to the grid point (blank minus the lead) nearest the target, never one
+ * already past. More than half a frame late: no sleep, the limiter catches up. */
+int nz_vsync_sleep_us(int target_us)
+{
+	long long p, c, k;
+
+	if (!vs_on) return target_us;
+	p = vs_period_ns / 1000;
+	c = vs_to_blank() / 1000 - vs_lead_us;		/* a wake-up time on the blank grid */
+	if (target_us <= 0) { vs_free++; c = 0; }	/* late: catch up, no sleep */
+	else {
+		while (c < 0) c += p;			/* the first one still to come */
+		/* the last one not after the target: waking early only adds sleep to the next
+		 * frame, waking late would make it late (none before the target: now) */
+		k = target_us >= c ? (target_us - c) / p : -1;
+		c += k * p;
+		if (c < 0) c = 0;
+		vs_moved++;
+	}
+	if (vs_qn && c > 0) {				/* a picture waits: start it in its window */
+		long long t0 = mono_ns(), to_win = 0, skip = VS_LATE_US + VS_EARLY_US + 100;
+
+		if (!vs_ready()) {			/* not in this window: the next one */
+			to_win = vs_to_window(t0);
+			if (!to_win) to_win = skip + vs_to_window(t0 + skip * 1000);
+		}
+		if (to_win < c) {
+			if (to_win > 0) usleep((useconds_t)to_win);
+			vs_waited_sleep++;
+			vs_try_present();
+			c -= (mono_ns() - t0) / 1000;
+			if (c < 0) c = 0;
+		}
+	}
+	return (int)c;
+}
+
+/* where a stretch onto the screen starts, against the blank (statistics) */
+static void vs_note_kick(void)
+{
+	long long d;
+	int l;
+
+	if (!vs_on || (l = vs_line()) < 0) return;
+	d = (l - vs_vend + vs_vtotal) % vs_vtotal;
+	if (d > vs_vtotal / 2) d -= vs_vtotal;
+	d = d * vs_period_ns / vs_vtotal / 1000;	/* us after the blank's start */
+	if (d < vs_kick_min) vs_kick_min = d;
+	if (d > vs_kick_max) vs_kick_max = d;
+	vs_hist[d < -9000 ? 0 : d >= 9000 ? 18 : (d + 9000) / 1000]++;
+	if (d < -3800) vs_kick_early++;
+	else if (d > 1200) vs_kick_late++;
+	else vs_kick_ok++;
 }
 
 static void ge_close(void) { hw_ge_close(); }
@@ -525,7 +758,7 @@ int SDL_Flip(SDL_Surface *s)
  * emulator goes on with the next frame's game logic; the copy is waited for, and the stretch
  * onto the screen started, only when the emulator is about to change VRAM (nz_vout_settle,
  * called by gpulib before any drawing command, VRAM transfer or save state). */
-static struct { int on; unsigned w, h, n; HwGeOverlay ov[HW_GE_OVL_SLOTS]; } pend;
+static struct { int on; unsigned w, h, n, queued, slot; size_t at; HwGeOverlay ov[HW_GE_OVL_SLOTS]; } pend;
 static long long st_settle_ns;
 static unsigned long st_settles;
 
@@ -533,7 +766,110 @@ static int async_flip(void)
 {
 	static int on = -1;
 	if (on < 0) on = getenv("NZ_ASYNC_FLIP") && atoi(getenv("NZ_ASYNC_FLIP")) > 0;
-	return on;
+	return on || vs_on;			/* (vsync and queue: the copy must not be waited for) */
+}
+
+/* vsync: copied pictures, their stretch waiting for a window; q[0] the oldest. Without the
+ * queue at most one; with it two (two places in hw_ge_src's room, hw_ge_src_at). */
+typedef struct { unsigned w, h, n, queued; size_t at; long long done; HwGeOverlay ov[HW_GE_OVL_SLOTS]; } VsPic;
+static VsPic vs_q[2];
+extern int nz_vout_present;			/* gpulib: call nz_vout_poll */
+
+static void vs_kick_head(long long ws)
+{
+	VsPic *h = &vs_q[0];
+
+	hw_ge_src_at(h->at);
+	hw_ge_src_bgr555(0);			/* the still copy is RGB565 */
+	vs_note_kick();
+	hw_ge_stretch_with(h->w, h->h, h->w, 0, 0, SCR_W, SCR_H, h->ov, h->n);
+	hw_ge_src_bgr555(1);
+	vs_last_ws = ws;
+	if (--vs_qn) vs_q[0] = vs_q[1];
+	nz_vout_present = vs_qn > 0;
+}
+
+/* the oldest picture may start now: inside a window, one picture a window, and with the queue
+ * not in the window it was finished in (it waits for the next blank) */
+static int vs_can_start(long long now, long long *ws)
+{
+	if (!vs_qn || !vs_in_window(now)) return 0;
+	*ws = vs_window_start(now);
+	if (vs_last_ws && *ws - vs_last_ws < vs_period_ns / 2) return 0;
+	if (vs_q[0].queued && vs_q[0].done >= *ws) return 0;
+	return 1;
+}
+
+/* a picture that can be started now */
+static int vs_ready(void)
+{
+	long long ws;
+
+	return vs_can_start(mono_ns(), &ws);
+}
+
+static void vs_try_present(void)
+{
+	long long ws;
+
+	if (vs_can_start(mono_ns(), &ws)) vs_kick_head(ws);
+}
+
+void nz_vout_poll(void)			/* (games poll the status very often: look at the clock 1 in 16) */
+{
+	static unsigned n;
+
+	if (!(++n & 15)) vs_try_present();
+}
+
+/* the newest waiting picture goes to the screen now, older ones are not shown (the menu, the end) */
+static void vs_flush(void)
+{
+	if (vs_kernel) {			/* (a picture stretched now follows) */
+		if (!hw_ge_present_cancel(0)) vs_dropped++;
+		if (!hw_ge_present_cancel(1)) vs_dropped++;
+		return;
+	}
+	while (vs_qn > 1) { vs_q[0] = vs_q[1]; vs_qn--; vs_dropped++; }
+	if (vs_qn) vs_kick_head(mono_ns());
+}
+
+/* A new picture of bytes is about to be copied: where to (hw_ge_src_at). Without the queue, or
+ * when two do not fit, the one place: a picture still waiting there is not shown. With it, the
+ * place the newest waiting one is not in; a full queue loses its oldest. */
+static int vs_placed_queued;			/* vs_place: the picture goes through the queue */
+static unsigned vs_placed_slot;			/* and its slot (hw_ge_present_with) */
+
+static size_t vs_place(size_t bytes)
+{
+	size_t room = 0, slot = (bytes + 63) & ~(size_t)63;
+
+	hw_ge_src(&room);
+	vs_placed_queued = 0;
+	vs_placed_slot = 0;
+	if (vs_kernel) {			/* the driver holds the waiting pictures */
+		unsigned k = 0;
+
+		if (bytes && 2 * slot <= room) {	/* two places: a copy never waits for a stretch */
+			k = vs_k_next;
+			vs_k_next ^= 1;
+			vs_placed_queued = vs_queue;
+		} else if (vs_queue && bytes)
+			vs_q_single++;
+		if (!hw_ge_present_cancel(k)) vs_dropped++;	/* its place is copied over now */
+		vs_placed_slot = k;
+		return k ? slot : 0;
+	}
+	if (!vs_queue || 2 * slot > room) {
+		if (vs_queue && bytes) vs_q_single++;
+		vs_dropped += vs_qn;
+		vs_qn = 0;
+		nz_vout_present = 0;
+		return 0;
+	}
+	if (vs_qn == 2) { vs_q[0] = vs_q[1]; vs_qn = 1; vs_dropped++; }
+	vs_placed_queued = 1;
+	return vs_qn && vs_q[vs_qn - 1].at == 0 ? slot : 0;
 }
 
 void nz_vout_settle(void)
@@ -545,9 +881,29 @@ void nz_vout_settle(void)
 	hw_ge_wait();				/* the copy: VRAM may change from now on */
 	st_settle_ns += mono_ns() - t;
 	st_settles++;
-	hw_ge_src_bgr555(0);			/* the still copy is RGB565 */
-	hw_ge_stretch_with(pend.w, pend.h, pend.w, 0, 0, SCR_W, SCR_H, pend.ov, pend.n);
-	hw_ge_src_bgr555(1);
+	if (vs_on && vs_kernel) {
+		int r;
+
+		if (!pend.queued && !hw_ge_present_cancel(pend.slot ^ 1))
+			vs_dropped++;		/* (vsync: the newest picture only) */
+		hw_ge_src_at(pend.at);
+		hw_ge_src_bgr555(0);		/* the still copy is RGB565 */
+		r = hw_ge_present_with(pend.slot, pend.queued, pend.w, pend.h, pend.w, 0, 0, SCR_W, SCR_H,
+				       pend.ov, pend.n);
+		if (r) hw_ge_stretch_with(pend.w, pend.h, pend.w, 0, 0, SCR_W, SCR_H, pend.ov, pend.n);
+		hw_ge_src_bgr555(1);
+		return;
+	}
+	{
+		VsPic *q = &vs_q[vs_qn < 2 ? vs_qn++ : 1];	/* (vs_place left room) */
+
+		q->w = pend.w; q->h = pend.h; q->n = pend.n; q->at = pend.at; q->queued = pend.queued;
+		q->done = mono_ns();
+		memcpy(q->ov, pend.ov, sizeof q->ov);
+	}
+	if (!vs_on) { vs_kick_head(0); return; }
+	nz_vout_present = 1;
+	vs_try_present();
 }
 
 /* gpulib (NZ_AVP_DEFER): has the copy finished? Then nz_vout_settle will not wait. */
@@ -593,9 +949,15 @@ static int flip_real(SDL_Surface *s)
 			unsigned h = dbl ? direct.h / 2 : direct.h;
 
 			hw_ge_buffer_sync(direct.offs * 2, ((direct.h - 1) * VS + direct.w) * 2);
+			size_t at = 0;
+
+			if (menu_active || !async_flip()) { vs_flush(); vs_place(0); }	/* (one place, empty) */
+			else at = vs_place((size_t)direct.w * h * 2);
+			hw_ge_src_at(at);
 			if (async_flip() && !menu_active &&
 			    !hw_ge_copy_from_buffer_async(direct.offs * 2, direct.w, h, dbl ? 2 * VS : VS)) {
-				pend.w = direct.w; pend.h = h; pend.n = n;	/* the stretch: nz_vout_settle */
+				pend.w = direct.w; pend.h = h; pend.n = n; pend.at = at; pend.queued = vs_placed_queued;
+				pend.slot = vs_placed_slot;	/* the stretch: nz_vout_settle */
 				memcpy(pend.ov, ov, sizeof ov);
 				pend.on = 1;
 				nz_vout_pending = 1;
@@ -603,6 +965,7 @@ static int flip_real(SDL_Surface *s)
 			}
 			if (!hw_ge_copy_from_buffer(direct.offs * 2, direct.w, h, dbl ? 2 * VS : VS)) {
 				hw_ge_src_bgr555(0);	/* the still copy is RGB565 */
+				vs_note_kick();
 				hw_ge_stretch_with(direct.w, h, direct.w, 0, 0, SCR_W, SCR_H, ov, n);
 				hw_ge_src_bgr555(1);
 				return 0;
@@ -613,6 +976,10 @@ static int flip_real(SDL_Surface *s)
 	}
 	size_t ge_room = 0;
 	uint16_t *ge_dst = hw_ge_src(&ge_room);
+
+	vs_flush();
+	vs_place(0);
+	hw_ge_src_at(0);			/* (the processor writes the one place) */
 
 	if (ge_dst && ge_enabled && w <= SCR_W && w * h * 2 <= ge_room) {
 		uint16_t *dst = ge_dst;
@@ -670,8 +1037,29 @@ void SDL_Quit(void)
 	if (done) return;
 	done = 1;
 	nz_vout_settle();
+	vs_flush();
 	if (st_settles) fprintf(stderr, "nz_flip: async copy waited %llu us in %lu settles\n",
 		(unsigned long long)(st_settle_ns / 1000), st_settles);
+	if (vs_on) fprintf(stderr, "nz_vsync: stretch started %lu in time, %lu early, %lu late (%lld..%lld us from the blank), "
+		"%lu limiter sleeps moved, %lu frames too late to wait; %lu pictures not shown (a newer one came), "
+		"%lu started from the limiter's sleep, %lu without the queue (no room)\n", vs_kick_ok, vs_kick_early,
+		vs_kick_late, vs_kick_min, vs_kick_max, vs_moved, vs_free, vs_dropped, vs_waited_sleep, vs_q_single);
+	if (vs_on && vs_kernel) {
+		unsigned sh, dr, ca, bw;
+		int mn, mx;
+
+		if (!hw_ge_present_stats(&sh, &dr, &ca, &bw, &mn, &mx))
+			fprintf(stderr, "nz_vsync: GE driver: %u pictures started (%d..%d us from the blank), %u dropped, "
+				"%u cancelled, %u windows the engine was busy\n", sh, mn, mx, dr, ca, bw);
+	}
+	if (vs_on && !vs_kernel) {
+		int i;
+
+		fputs("nz_vsync: stretch start, ms from the blank:", stderr);
+		for (i = 0; i < 19; i++)
+			if (vs_hist[i]) fprintf(stderr, " %s%d:%lu", i == 0 ? "<" : i == 18 ? ">" : "", i - 9, vs_hist[i]);
+		fputc('\n', stderr);
+	}
 	SDL_CloseAudio();
 	close_screen();
 }
@@ -877,7 +1265,7 @@ int nz_state_pending(void)
 	return 1;
 }
 
-enum { M_FPS, M_SKIP, M_ILACE, M_GE, M_VOL, M_SLOT, M_SAVE, M_LOAD, M_RESUME, M_QUIT, M_COUNT };
+enum { M_FPS, M_SKIP, M_PACE, M_ILACE, M_GE, M_VOL, M_SLOT, M_SAVE, M_LOAD, M_RESUME, M_QUIT, M_COUNT };
 static uint16_t *menu_back, *menu_buf;		/* the darkened picture behind the menu; the menu drawn over it */
 
 static void menu_draw(int sel)
@@ -889,6 +1277,7 @@ static void menu_draw(int sel)
 	snprintf(vol, sizeof vol, "%d%%", cur_vol < 0 ? 0 : cur_vol);
 	it[M_FPS] = (GameMenuItem){ "Show FPS", show_fps ? "on" : "off" };
 	it[M_SKIP] = (GameMenuItem){ "Frame skip", skip_names[Config.FrameSkip + 1] };
+	it[M_PACE] = (GameMenuItem){ "Frame pacing", (const char *[]){ "off", "timer", "vsync", "queue" }[pacing] };
 	it[M_ILACE] = (GameMenuItem){ "Line skip", ilace_names[ilace_mode] };
 	it[M_GE] = (GameMenuItem){ "GE scaling", !hw_ge_ready() ? "n/a" : ge_enabled ? "on" : "off" };
 	it[M_VOL] = (GameMenuItem){ "Volume", vol };
@@ -917,6 +1306,7 @@ static void run_menu(SDL_Surface *s)
 
 	(void)s;
 	if (!fb) return;
+	vs_flush();
 	hw_ge_wait();
 	menu_back = malloc(bytes);
 	menu_buf = malloc(bytes);
@@ -968,6 +1358,12 @@ static void run_menu(SDL_Surface *s)
 					Config.FrameSkip += step;
 					if (Config.FrameSkip > FRAMESKIP_MAX) Config.FrameSkip = FRAMESKIP_MIN;
 					if (Config.FrameSkip < FRAMESKIP_MIN) Config.FrameSkip = FRAMESKIP_MAX;
+					break;
+				case M_PACE:				/* (vsync, queue: only with the blank known) */
+					do pacing = (pacing + PACE_COUNT + step) % PACE_COUNT;
+					while (pacing >= PACE_VSYNC && !vs_avail);
+					cfg_pacing = pacing;
+					pacing_apply();
 					break;
 				case M_ILACE: ilace_mode = (ilace_mode + IL_COUNT + step) % IL_COUNT; ilace_apply(); break;
 				case M_GE: if (hw_ge_ready()) { ge_wait(); ge_enabled = !ge_enabled; ge_changed = 1; } break;

@@ -577,6 +577,10 @@ void __attribute__((weak)) nz_vout_settle(void) { nz_vout_pending = 0; }
 void __attribute__((weak)) nz_vout_drain(void) { nz_vout_settle(); }
 int __attribute__((weak)) nz_vout_done(void) { return 1; }
 void __attribute__((weak)) nz_vout_test_flip(void) {}
+// nz_vout_present: the frontend holds a finished picture until the display's blank (vsync);
+// nz_vout_poll puts it on the screen when the time has come. Called where the game polls the GPU.
+int nz_vout_present;
+void __attribute__((weak)) nz_vout_poll(void) { nz_vout_present = 0; }
 
 static noinline int do_cmd_buffer(uint32_t *data, int count)
 {
@@ -770,6 +774,8 @@ uint32_t GPU_readStatus(void)
     flush_cmd_buffer();
   if (unlikely(nz_vout_defer_n) && nz_vout_done())
     nz_vout_drain();
+  if (unlikely(nz_vout_present))
+    nz_vout_poll();
 
   ret = gpu.status.reg;
   log_io("gpu_read_status %08x\n", ret);
