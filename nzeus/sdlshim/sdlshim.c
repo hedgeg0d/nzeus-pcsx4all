@@ -26,6 +26,9 @@
 #include <time.h>
 #include <unistd.h>
 #include "SDL.h"
+#ifdef NZ_BENCH
+#include <zlib.h>
+#endif
 #include "hw.h"
 #include "hw_ge.h"
 #include "select_hold.h"
@@ -742,6 +745,45 @@ static void overlays_prepare(void)
 
 void nz_gpurec_frame(void);	/* gpurec.c */
 
+#ifdef NZ_BENCH
+/* ---- NZ_BENCH (make BENCH=1): input record/replay, frame timing and picture CRCs ----
+ *   NZ_BENCH_RECORD=FILE  writes the buttons of every input poll to FILE
+ *   NZ_BENCH_REPLAY=FILE  plays them back instead of the buttons and exits at the end
+ * At exit: BENCH_TOTAL (frames, time, average fps, frames over 16.7 ms). Every 300
+ * flips: BENCH_CRC, a CRC32 of the picture shown, to prove two runs drew the same. */
+static FILE *bench_fp;
+static int bench_mode; /* 1=record, 2=replay */
+static unsigned long long bench_polls, bench_flips, bench_over_16_7;
+static long long bench_t0, bench_prev_flip, bench_flip_ns;
+
+static void bench_print_total(void)
+{
+	long long t1 = mono_ns();
+	double elapsed_ms = bench_t0 ? (t1 - bench_t0) / 1e6 : 0.0;
+	double avg_fps = (elapsed_ms > 0.0 && bench_flips > 1) ? ((bench_flips - 1) * 1000.0 / elapsed_ms) : 0.0;
+	double avg_frame_ms = (bench_flips > 1) ? (elapsed_ms / (double)(bench_flips - 1)) : 0.0;
+	double avg_flip_ms = bench_flips ? (bench_flip_ns / 1e6 / (double)bench_flips) : 0.0;
+	fprintf(stderr, "BENCH_TOTAL polls=%llu flips=%llu elapsed_ms=%.2f avg_fps=%.2f avg_frame_ms=%.2f avg_flip_ms=%.2f over_16_7ms=%llu\n",
+		bench_polls, bench_flips, elapsed_ms, avg_fps, avg_frame_ms, avg_flip_ms, bench_over_16_7);
+	fflush(stderr);
+}
+
+static void bench_init(void)
+{
+	static int inited_bench;
+	const char *p;
+	if (inited_bench) return;
+	inited_bench = 1;
+	if ((p = getenv("NZ_BENCH_RECORD")) && *p) {
+		bench_fp = fopen(p, "wb");
+		if (bench_fp) { bench_mode = 1; atexit(bench_print_total); }
+	} else if ((p = getenv("NZ_BENCH_REPLAY")) && *p) {
+		bench_fp = fopen(p, "rb");
+		if (bench_fp) { bench_mode = 2; atexit(bench_print_total); }
+	}
+}
+#endif
+
 int SDL_Flip(SDL_Surface *s)
 {
 	nz_vout_settle();			/* a picture still waiting (nothing drawn since) */
@@ -756,11 +798,37 @@ int SDL_Flip(SDL_Surface *s)
 	}
 	nz_gpurec_frame();
 	overlays_prepare();
+#ifdef NZ_BENCH
+	if (bench_mode && (bench_flips % 300) == 0) {	/* determinism check: CRC of the picture shown */
+		unsigned long c = 0;
+		unsigned y;
+		if (direct.on && vram_ge)
+			for (y = 0; y < direct.h; y++) c = crc32(c, (const Bytef *)(vram_ge + direct.offs + (size_t)y * VS), direct.w * 2);
+		else if (s->pixels)
+			c = crc32(c, (const Bytef *)s->pixels, (uInt)(s->pitch * s->h));
+		fprintf(stderr, "BENCH_CRC flip=%llu poll=%llu crc=%08lx\n", bench_flips, bench_polls, c);
+	}
+#endif
 	t = mono_ns();
 	int r = flip_real(s);
+	long long t_end = mono_ns();
+	long long flip_dt = t_end - t;
 
-	st_flip_ns += mono_ns() - t;
+	st_flip_ns += flip_dt;
 	st_flips++;
+#ifdef NZ_BENCH
+	if (bench_mode) {
+		if (bench_flips == 0) {
+			bench_t0 = t_end;
+		} else {
+			long long frame_dt = t_end - bench_prev_flip;
+			if (frame_dt > 16666667LL) bench_over_16_7++;
+		}
+		bench_prev_flip = t_end;
+		bench_flip_ns += flip_dt;
+		bench_flips++;
+	}
+#endif
 	stats();
 	return r;
 }
@@ -1191,7 +1259,36 @@ static int read_buttons(SDL_Event *e)
 Uint8 *SDL_GetKeyState(int *numkeys)
 {
 	finish_training_if_requested();
+#ifdef NZ_BENCH
+	bench_init();
+	if (bench_mode == 2 && bench_fp) {
+		uint16_t mask = 0;
+		unsigned k;
+		read_buttons(NULL);
+		if (fread(&mask, sizeof mask, 1, bench_fp) != 1) {
+			fclose(bench_fp);
+			bench_fp = NULL;
+			SDL_Quit();
+			exit(0);
+		}
+		for (k = 0; k < sizeof keymap / sizeof *keymap; k++)
+			keystate[keymap[k].sym] = (Uint8)((mask >> k) & 1u);
+		bench_polls++;
+	} else {
+		read_buttons(NULL);
+		if (bench_mode == 1 && bench_fp) {
+			uint16_t mask = 0;
+			unsigned k;
+			for (k = 0; k < sizeof keymap / sizeof *keymap; k++)
+				if (keystate[keymap[k].sym]) mask |= (uint16_t)(1u << k);
+			fwrite(&mask, sizeof mask, 1, bench_fp);
+			bench_polls++;
+			if ((bench_polls % 30) == 0) fflush(bench_fp);
+		}
+	}
+#else
 	read_buttons(NULL);
+#endif
 	if (numkeys) *numkeys = SDLK_LAST + 1;
 	return keystate;
 }

@@ -99,6 +99,12 @@ $(OUT)/nzeus-ps1.profdata: $(HERE)pgo/nzeus-ps1.profdata.gz
 	gzip -dc $< > $@.tmp
 	mv $@.tmp $@
 
+# BENCH=1: benchmark build: input record/replay, frame timing and picture CRCs
+# (NZ_BENCH in sdlshim.c; see BENCHMARKS.md and bench/)
+ifeq ($(BENCH),1)
+CFLAGS += -DNZ_BENCH
+endif
+
 # PROF=1: the sampling profiler (prof.c) built in; the program is static, so
 # LD_PRELOAD cannot add it
 ifeq ($(PROF),1)
