@@ -8,7 +8,10 @@ mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 ln -sfn "$(cd "$HERE/../.." && pwd)" "$OUT/nzsrc"
 cd "$OUT"
 S=nzsrc/src; HERE=nzsrc/nzeus/avp
-source ~/.cache/nzeus-gcc/env
+# Toolchain: Debian 12's gcc-12-mipsel-linux-gnu on PATH and the Debian 12 mipsel sysroot in NZSYS
+# (or SYSROOT, as for the Makefile). ~/.cache/nzeus-gcc/env sets both on the machine this was made on.
+[ -f ~/.cache/nzeus-gcc/env ] && source ~/.cache/nzeus-gcc/env
+NZSYS=${NZSYS:-${SYSROOT:-$HOME/.cache/nzeus-research/sysroot-bookworm-mipsel}}
 P=mipsel-linux-gnu-
 # MIPS32 release 1 (Config.AR=0), no FPU use, no traps (no exception vectors of our own).
 # Jump tables are plain R_MIPS_32 words in .rodata, which the loader relocates.

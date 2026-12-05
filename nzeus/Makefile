@@ -82,6 +82,14 @@ CFLAGS := $(ARCH) $(OPT_C) -G0 -fno-pic -mno-abicalls -fno-strict-aliasing $(WAR
       '-DINLINE=static __inline__' '-Dasm=__asm__ __volatile__' \
       -I$(S) -I$(S)/spu/spu_pcsxrearmed -I$(S)/gpu/gpu_unai -I$(S)/port/sdl -I$(S)/plugin_lib \
       -I$(S)/port/common -I$(HERE)sdlshim -MMD -MP $(EXTRA_CFLAGS)
+# Reproducible: no checkout paths in the program (assert messages use __FILE__), and __DATE__ /
+# __TIME__ (the menu's "Built on") from the last commit, so the same commit and toolchain give the
+# same binary in any directory. Override with SOURCE_DATE_EPOCH=seconds.
+SOURCE_DATE_EPOCH ?= $(shell git -C $(HERE) log -1 --format=%ct 2>/dev/null)
+ifneq ($(SOURCE_DATE_EPOCH),)
+export SOURCE_DATE_EPOCH
+endif
+CFLAGS += -ffile-prefix-map=$(abspath $(HERE)..)/= -ffile-prefix-map=$(abspath $(NZEUS_EMULATORS))/=nzeus-emulators/
 
 SRCS := r3000a misc plugins psxmem psxhw psxcounters psxdma psxbios psxhle psxevents psxcommon \
  plugin_lib/plugin_lib plugin_lib/pl_sshot plugin_lib/perfmon psxinterpreter mdec decode_xa cdriso cdrom ppf sio pad \

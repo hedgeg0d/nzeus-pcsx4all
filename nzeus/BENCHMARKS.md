@@ -121,5 +121,28 @@ cd /data/nzeus/bench/hc16xx && sh replay.sh --avp "$G" trace mytag
 | `--avp` run 2 | 73.96 | 13.52 | 139 | 23/23 |
 | `--avp`, the original 2026-12-01 binary | 73.51 | 13.60 | 150 | 23/23 |
 
-Run to run spread is about ±0.2 fps and ±10 slow frames. The binary's sha256 depends on the
-build directory (paths end up in the PGO/LTO build), so compare results, not hashes.
+Run to run spread is about ±0.2 fps and ±10 slow frames.
+
+### The same binary from the same commit
+
+The build is reproducible: checkout paths are mapped out (`-ffile-prefix-map`) and `__DATE__` /
+`__TIME__` come from the last commit (`SOURCE_DATE_EPOCH`), so two checkouts of one commit built
+with the same toolchain give byte-identical files, whatever directory they are in:
+
+```sh
+make -C nzeus OUT=out/bench BENCH=1 NZ_AVP=1 VRAM_STRIDE=1040 CCACHE= all
+VRAM_STRIDE=1040 nzeus/avp/build-scpu.sh nzeus/out/bench/scpu
+sha256sum nzeus/out/bench/nzeus-ps1 nzeus/out/bench/scpu/scpu-gpu.img
+```
+
+The toolchain the published files were built with:
+
+| part | version |
+| :--- | :--- |
+| player compiler and linker | clang 23.1.5, LLD 23.1.5 (`TOOLCHAIN=clang`, -O3, LTO, PGO profile `pgo/nzeus-ps1.profdata.gz`) |
+| SCPU program | Debian 12 `gcc-12-mipsel-linux-gnu` 12.2.0-14, binutils 2.40 (`avp/build-scpu.sh`, PGO `pgo/scpu-gpu.gcda.gz`) |
+| sysroot (`SYSROOT`) | Debian 12 mipsel: libc6-dev 2.36-9+deb12u14, zlib1g-dev 1:1.2.13.dfsg-1, libstdc++-12-dev / libgcc-12-dev 12.2.0-14 |
+| `nzeus-emulators` (`NZEUS_EMULATORS`) | branch `nzeus-avp-split` |
+
+A different compiler version gives a different binary (and the bundled PGO profile may not fit
+it), but the benchmark results should stay close; the picture CRCs must still match.

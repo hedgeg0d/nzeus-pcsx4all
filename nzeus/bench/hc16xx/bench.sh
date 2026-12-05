@@ -52,10 +52,11 @@ r() { ssh -o BatchMode=yes -o LogLevel=ERROR "$HOST" "$@"; }
 q() { printf "'%s'" "${1//\'/\'\\\'\'}"; }	# quote for the remote shell
 
 if [ $BUILD = 1 ]; then
-	make -C "$NZ" -s -j"$(nproc)" OUT="$OUT" BENCH=1 NZ_AVP=1 VRAM_STRIDE=1040 GCC_SUFFIX=-12 CCACHE= all
+	make -C "$NZ" -s -j"$(nproc)" OUT="$OUT" BENCH=1 NZ_AVP=1 VRAM_STRIDE=1040 CCACHE= all
 	VRAM_STRIDE=1040 "$NZ/avp/build-scpu.sh" "$OUT/scpu" | tail -1
 fi
 echo "source $(git -C "$NZ" rev-parse --short HEAD)$(git -C "$NZ" diff --quiet HEAD -- . || echo -dirty)"
+sha256sum "$OUT/nzeus-ps1" "$OUT/scpu/scpu-gpu.img" | sed "s|$OUT/||"
 echo "console $(r 'uname -v; cat /proc/cmdline' | tr '\n' ' ')"
 
 r "mkdir -p $(q "$DIR/home/.pcsx4all")"
