@@ -776,10 +776,12 @@ static void bench_init(void)
 	inited_bench = 1;
 	if ((p = getenv("NZ_BENCH_RECORD")) && *p) {
 		bench_fp = fopen(p, "wb");
-		if (bench_fp) { bench_mode = 1; atexit(bench_print_total); }
+		if (!bench_fp) { fprintf(stderr, "BENCH: cannot write NZ_BENCH_RECORD=%s\n", p); exit(1); }
+		bench_mode = 1; atexit(bench_print_total);
 	} else if ((p = getenv("NZ_BENCH_REPLAY")) && *p) {
 		bench_fp = fopen(p, "rb");
-		if (bench_fp) { bench_mode = 2; atexit(bench_print_total); }
+		if (!bench_fp) { fprintf(stderr, "BENCH: cannot read NZ_BENCH_REPLAY=%s\n", p); exit(1); }
+		bench_mode = 2; atexit(bench_print_total);
 	}
 }
 #endif

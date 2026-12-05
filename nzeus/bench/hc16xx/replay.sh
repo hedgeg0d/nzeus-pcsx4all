@@ -52,6 +52,10 @@ while [ $# -gt 3 ]; do
 done
 [ $# -eq 3 ] || { sed -n '5,13p' "$0"; exit 2; }
 GAME=$1; TRACE=$2; TAG=$3
+# the game runs in its own directory: make every path absolute first
+abs() { case $1 in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }
+GAME=$(abs "$GAME"); TRACE=$(abs "$TRACE"); BIN=$(abs "$BIN"); IMG=$(abs "$IMG"); RES=$(abs "$RES")
+[ -n "$REF" ] && REF=$(abs "$REF")
 
 [ -f "$GAME" ] || { echo "ABORT: no game $GAME"; exit 1; }
 [ -x "$BIN" ] || { echo "ABORT: no emulator $BIN"; exit 1; }
