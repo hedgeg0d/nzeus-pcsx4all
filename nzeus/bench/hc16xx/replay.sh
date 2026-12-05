@@ -24,6 +24,8 @@
 #   --min-uptime S    wait until the console has been up for S seconds (default 300: right
 #                     after a boot the system is still busy and a run loses ~10 fps)
 #   --results DIR     where results/TAG goes (default: results next to this script)
+#   --crc FILE        compare the picture CRCs with FILE (lines "flip crc"; the flips on its
+#                     "# vary:" line may differ: their picture depends on timing)
 #
 # Every run starts from a fresh HOME copied from home/ next to this script (same emulator
 # settings, no memory cards, the GE scaling on for the game). The Deck GUI is stopped during
@@ -31,7 +33,7 @@
 # memory snapshot 60 s in. Results: results/TAG/{info,log,mem,stat0,stat1}.txt.
 set -u
 B=$(cd "$(dirname "$0")" && pwd)
-BIN=$B/nzeus-ps1; AVP=0; ROWS=9; BAL=2; IMG=$B/scpu-gpu.img; RECORD=; LIMIT=-noframelimit; MINUP=300; RES=$B/results
+BIN=$B/nzeus-ps1; AVP=0; ROWS=9; BAL=2; IMG=$B/scpu-gpu.img; RECORD=; LIMIT=-noframelimit; MINUP=300; RES=$B/results; REF=
 while [ $# -gt 3 ]; do
 	case $1 in
 	--bin) BIN=$2; shift ;;
@@ -43,6 +45,7 @@ while [ $# -gt 3 ]; do
 	--capped) LIMIT= ;;
 	--min-uptime) MINUP=$2; shift ;;
 	--results) RES=$2; shift ;;
+	--crc) REF=$2; shift ;;
 	*) echo "unknown option $1"; exit 2 ;;
 	esac
 	shift
@@ -91,6 +94,15 @@ nzeus-deck start
 grep -E '^BENCH_TOTAL|^nz_avp: SCPU busy|^nz_avp: band border|^rc=' "$R/log.txt"
 grep '^BENCH_CRC' "$R/log.txt" | sed 's/.*flip=\([0-9]*\).*crc=\([0-9a-f]*\).*/\1 \2/' > "$R/crc.txt"
 echo "crcs $(wc -l < "$R/crc.txt")"
+if [ -n "$REF" ]; then
+	VARY=" $(sed -n 's/^# vary: *//p' "$REF") "
+	BAD=$(grep -v '^#' "$REF" | while read -r f c; do
+		case "$VARY" in *" $f "*) continue ;; esac
+		grep -qx "$f $c" "$R/crc.txt" || printf '%s ' "$f"; done)
+	N=$(grep -vc '^#' "$REF")
+	if [ -z "$BAD" ] && [ "$(wc -l < "$R/crc.txt")" = "$N" ]; then echo "picture: all $N CRCs match"
+	else echo "PICTURE DIFFERS at flips: ${BAD:-(count differs)}"; fi
+fi
 if [ "$AVP" != 0 ]; then
 	# the SCPU must be stopped and its clock and reset registers back to their reset values
 	REGS=$(for a in 0x18800220 0x1880009c 0x188003b0 0x18800288; do busybox devmem $a; done | tr '\n' ' ')
